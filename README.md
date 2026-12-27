@@ -19,6 +19,10 @@ boot test, or use a small static `/init` probe. None replaces the phone's kernel
   `uml-guest-10` baseline binaries.
   [Pinned transport source in our fork](https://github.com/abhishek-raj/uml-transport/tree/6583cfc35e2d0ecbed860b41c407ddb110583ab7)
   (tag `uml-android-6583cfc35e2d`).
+- **[The passt authors](https://passt.top/passt)** for passt, which connects the
+  guest to the internet without root (GPL-2.0-or-later). `build-passt.sh`
+  pins its commit and applies Haven's patch. `passt-bionic.h` adapts it to
+  Android's libc. The source is fetched from passt.top, not from a fork.
 - **[ReDroid contributors](https://github.com/remote-android/redroid-doc)**
   for the [Android 12 ARM64-only container image](https://hub.docker.com/r/redroid/redroid)
   built on the Android Open Source Project. `android/fetch.py` pins the
@@ -48,9 +52,10 @@ Linux NDK r27c package are used, not its x86 executables.
 
 ```sh
 pkg install bash clang lld llvm make bison flex bc perl file python \
-  patch curl tar gzip cpio coreutils termux-exec e2fsprogs util-linux
+  git patch curl tar gzip cpio coreutils termux-exec e2fsprogs util-linux
 export NDK="$HOME/android-sdk/ndk/27.2.12479018"
 bash build-kernel.sh
+bash build-passt.sh
 bash probe.sh
 ```
 
@@ -225,6 +230,19 @@ Android clears this choice whenever switching apps moves Termux to another
 CPU group, so the monitor restores it within about a second.
 Using only two cores was slower.
 
+## Guest internet
+
+After `build-passt.sh`, guests have internet access as an Ethernet network at
+`10.0.2.15`, using IPv4 and Termux's DNS servers. Set `UML_NET=0` for an
+offline guest. The kernel needs the options in `network.config`, so rebuild
+older kernels. Nothing can connect in to the guest, and it cannot reach
+services that listen only on the phone's `localhost`. It **can** reach other
+devices on your local network, and phone services that listen on all
+interfaces, such as Termux's `sshd`. The image includes a basic browser, WebView Browser
+Tester. Its Chromium version is old, so avoid sensitive logins.
+
+## Host tuning
+
 Bluetooth is off by default: ReDroid only has a simulated controller, and
 its Bluetooth app crash-loops here. Set `UML_BLUETOOTH=1` to enable it.
 Neither setting can reach the phone's Bluetooth hardware.
@@ -233,7 +251,7 @@ The test waits up to `BOOT_TIMEOUT` seconds (default 480). The success
 marker in `build/android/boot.log` is `uml-android: sys.boot_completed=1`.
 The monitor then halts UML via its local management socket and discards
 the system overlay. Only `--persistent` retains headless `/data`.
-No network adapter, host ADB bridge or display is configured.
+No host ADB bridge or display is configured.
 Boot completion does not verify that the UI renders correctly.
 
 `probe.sh` defaults to the local build. Without it, the script downloads

@@ -81,6 +81,35 @@ def keep_cpus(pid, cpus, stop):
                 pass  # It exited, or these CPUs are currently unavailable.
 
 
+def start_network(passt):
+    """Connect the guest's network card to passt, which needs no root."""
+    guest, host = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    for end in (guest, host):
+        for option in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+            end.setsockopt(socket.SOL_SOCKET, option, 1 << 20)
+    env = dict(os.environ, PASST_RAW_L2="1", PASST_NO_SANDBOX="1", PASST_FORCE_LOCAL="1")
+    dns = []
+    try:
+        for line in open(os.environ["PREFIX"] + "/etc/resolv.conf"):
+            if line.startswith("nameserver ") and ":" not in line:
+                dns.append(line.split()[1])
+    except (KeyError, OSError):
+        pass
+    dns = dns[:2] or ["1.1.1.1", "8.8.8.8"]
+    # No inbound ports, and no route to services on the phone's own loopback.
+    command = [passt, "--fd", str(host.fileno()), "--foreground", "--quiet", "--ipv4-only",
+               "--address", "10.0.2.15", "--netmask", "24", "--gateway", "10.0.2.2",
+               "--no-map-gw", "--tcp-ports", "none", "--udp-ports", "none"]
+    for server in dns:
+        command += ["--dns", server]
+    with open("passt.log", "wb") as log:
+        process = subprocess.Popen(command, env=env, pass_fds=[host.fileno()],
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                   start_new_session=True)  # Ctrl+C must not cut it off early.
+    host.close()
+    return process, guest, dns
+
+
 def run():
     separator = sys.argv.index("--")
     limit = int(sys.argv[2])
@@ -88,7 +117,7 @@ def run():
     persistent = "--persistent" in options
     cpus = [parse_cpus(option[7:]) for option in options if option.startswith("--cpus=")]
     command = sys.argv[separator + 1:]
-    framebuffer = server = process = wake = None
+    framebuffer = server = process = wake = passt = guest_net = None
     completed = False
     mounted = False
     started = time.monotonic()
@@ -130,10 +159,27 @@ def run():
             wake = os.open(path, os.O_RDWR | os.O_NONBLOCK)
             command.insert(command.index("--"), f"ssl1=fd:{wake},null")
             inherited.append(wake)
+        for option in options:
+            if option.startswith("--passt="):
+                passt, guest_net, dns = start_network(option[8:])
+                inherited.append(guest_net.fileno())
+                command.insert(command.index("--"), f"vec0:transport=fd,fd={guest_net.fileno()},depth=128,gro=0")
+                command += ["androidboot.uml_net=1", f"androidboot.redroid_net_ndns={len(dns)}"]
+                command += [f"androidboot.redroid_net_dns{i + 1}={ip}" for i, ip in enumerate(dns)]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True, pass_fds=inherited)
         worker = threading.Thread(target=shutdown)
         worker.start()
+
+        def watch_network():
+            # The guest's network driver spins on a closed socket, so don't run on without passt.
+            status = passt.wait()
+            if not stop.is_set() and process.poll() is None:
+                failure.append(f"network helper exited with status {status}; see build/android/passt.log")
+                stop.set()
+
+        if passt:
+            threading.Thread(target=watch_network, daemon=True).start()
         if cpus:
             threading.Thread(target=keep_cpus, args=(process.pid, cpus[0], stop), daemon=True).start()
         if "--viewer" in options or "--surface" in options:
@@ -163,7 +209,7 @@ def run():
         stop.set()
         worker.join()
         if failure:
-            raise SystemExit(f"Guest shutdown failed: {failure[0]}")
+            raise SystemExit(f"Guest stopped with an error: {failure[0]}")
         if status:
             raise SystemExit(f"Guest exited with status {status}")
         if not completed:
@@ -180,6 +226,10 @@ def run():
             framebuffer.close()
         if wake is not None:
             os.close(wake)
+        if passt:
+            guest_net.close()
+            passt.terminate()
+            passt.wait()
 
 
 if __name__ == "__main__":

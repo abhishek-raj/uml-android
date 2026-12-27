@@ -8,6 +8,13 @@ on early-init && property:ro.boot.uml_persistent=1
     # for the UML management console inside this guest.
     write /proc/sys/kernel/sysrq 48
 
+# ReDroid copies eth0's static address into Android's Ethernet settings.
+on post-fs-data && property:ro.boot.uml_net=1
+    exec -- /system/bin/ip link set vec0 name eth0
+    exec -- /system/bin/ip addr add 10.0.2.15/24 dev eth0
+    exec -- /system/bin/ip link set eth0 up
+    exec -- /system/bin/ip route add default via 10.0.2.2
+
 on post-fs-data
     write /dev/kmsg "uml-android: post-fs-data"
     mount fusectl none /sys/fs/fuse/connections

@@ -183,8 +183,16 @@ if [[ -n $host_cpus && $host_cpus != all ]]; then
     keep=("--cpus=$host_cpus")
     echo "Host CPUs: $host_cpus"
 fi
+net=()
+if [[ ${UML_NET:-1} == 1 ]]; then
+    if [[ -x $base/build/passt/passt ]]; then
+        net=("--passt=$base/build/passt/passt")
+    else
+        echo "No guest network. Run bash build-passt.sh to add it." >&2
+    fi
+fi
 ulimit -c 0
-python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" "${keep[@]}" -- \
+python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
     "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \
