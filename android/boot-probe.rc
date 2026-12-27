@@ -26,3 +26,15 @@ on property:init.svc.zygote=running
 
 on property:sys.boot_completed=1
     write /dev/kmsg "uml-android: sys.boot_completed=1"
+
+on property:sys.boot_completed=1 && property:ro.boot.uml_viewer=1
+    mkdir /mnt/uml-display 0700 root root
+    mount hostfs none /mnt/uml-display nosuid nodev noexec
+    start uml-display
+
+service uml-display /system/bin/sh /system/bin/uml-display.sh
+    disabled
+    oneshot
+    user root
+    group root graphics input shell
+    stdio_to_kmsg

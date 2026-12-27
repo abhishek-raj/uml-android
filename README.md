@@ -1,8 +1,8 @@
 # UML Android
 
 Build and boot a separate ARM64 Linux kernel inside Termux on an unrooted
-Android phone. Run a small static `/init` probe or boot ReDroid 12 headlessly.
-Neither test replaces the phone's kernel. This is not an interactive APK.
+Android phone. Boot ReDroid 12 in a local browser viewer, run a headless
+boot test, or use a small static `/init` probe. None replaces the phone's kernel.
 
 ## Credits and source provenance
 
@@ -58,9 +58,29 @@ and object cache in `build/native/` and publishes `libvmlinux.so` and
 `libuml-stub.so` in `build/binder/`. Both are executables. `bash build-kernel.sh
 --check-patches` checks the upstream patches without compiling the kernel.
 
+## Interactive Android home screen
+
+```sh
+UML_RAM_MB=768 bash boot-android.sh --viewer
+```
+
+This opens a loopback-only page on the same phone. If Android blocks the
+browser launch, open the printed URL manually. Keep the per-session URL
+private: it controls the guest. Set `UML_OPEN=0` to skip automatic opening.
+Wait for the launcher before tapping or swiping. The controls below the
+screen send Back, Home, Recents and Wake to **the guest only**.
+
+The guest captures PNG frames on demand with `screencap` and uses `cmd input`
+for gestures. The bridge uses a per-boot hostfs directory, not host ADB.
+Software rendering and repeated screen captures can take several seconds per
+update. Use Stop or Ctrl+C in Termux to end the session. Closing the tab
+pauses frame requests but does not stop UML. The default viewer timeout is
+30 minutes (`VIEWER_TIMEOUT` in seconds). All guest changes are discarded.
+
 ## Android boot test
 
-After building the current kernel, run `bash boot-android.sh` in Termux.
+After building the current kernel, run `bash boot-android.sh` in Termux
+for the headless test.
 The first run needs Python 3.11+ and Termux's `mkfs.ext4` with tar import.
 It downloads a 578 MiB layer, verifies it, and creates a sparse 3 GiB
 ext4 image with a guest-only init probe. Use `bash boot-android.sh --prepare`

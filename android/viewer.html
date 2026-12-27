@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ReDroid · UML</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#101418; color:#edf1f5; font:15px system-ui;
+       height:100dvh; display:flex; flex-direction:column; align-items:center }
+header,nav { display:flex; align-items:center; gap:6px; width:min(100%,540px); padding:8px }
+header { justify-content:space-between }
+span { color:#9fdacf }
+main { flex:1; min-height:0; width:100%; display:grid; place-items:center }
+img { width:min(100vw,calc((100dvh - 116px)*0.6)); height:auto; touch-action:none;
+      user-select:none; -webkit-touch-callout:none }
+button { flex:1; min-height:44px; border:0; border-radius:12px; background:#29323c; color:inherit; font:inherit }
+button:active { background:#466070 }
+#stop { flex:none; padding:0 15px; color:#ffb5ac }
+</style>
+<header><strong>ReDroid 12</strong><span id="state">Starting Android…</span><button id="stop">Stop</button></header>
+<main><img id="screen" draggable="false" alt="Waiting for the guest display"></main>
+<nav><button data-key="BACK">Back</button><button data-key="HOME">Home</button>
+<button data-key="APP_SWITCH">Recents</button><button data-key="WAKEUP">Wake</button></nav>
+<script>
+const display = document.querySelector('#screen'), state = document.querySelector('#state');
+let stopped = false, down, lastFrame;
+async function refresh() {
+  if (stopped) return;
+  try {
+    if (!document.hidden) {
+      const response = await fetch('frame');
+      if (response.status === 200) {
+        const url = URL.createObjectURL(await response.blob());
+        display.src = url;
+        if (lastFrame) URL.revokeObjectURL(lastFrame);
+        lastFrame = url;
+        state.textContent = 'Connected';
+      }
+    }
+  } catch { state.textContent = 'Disconnected'; }
+  if (!stopped) setTimeout(refresh, 300);
+}
+async function send(path) {
+  try {
+    const response = await fetch(path,{method:'POST',headers:{'X-UML':'1'}});
+    if (!response.ok) { state.textContent = 'Guest busy'; return; }
+    if (path === 'stop') { stopped = true; state.textContent = 'Stopped'; }
+  } catch { state.textContent = 'Disconnected'; }
+}
+function point(e) {
+  const r = display.getBoundingClientRect();
+  const scale = (n, size) => Math.max(0, Math.min(size-1, Math.floor(n*size)));
+  return [scale((e.clientX-r.left)/r.width,display.naturalWidth),
+          scale((e.clientY-r.top)/r.height,display.naturalHeight)];
+}
+display.oncontextmenu = e => e.preventDefault();
+display.onpointerdown = e => {
+  if (!e.isPrimary || !display.naturalWidth) return;
+  display.setPointerCapture(e.pointerId);
+  down = [...point(e),e.timeStamp];
+};
+display.onpointercancel = () => down = null;
+display.onpointerup = e => {
+  if (!e.isPrimary || !down) return;
+  const [x,y,t] = down, [a,b] = point(e);
+  down = null;
+  const ms = Math.round(Math.min(1500, Math.max(100,e.timeStamp-t)));
+  send(Math.hypot(x-a,y-b)<10 && ms<450 ? `tap/${x}/${y}` : `swipe/${x}/${y}/${a}/${b}/${ms}`);
+};
+document.querySelectorAll('[data-key]').forEach(b => b.onclick = () => send(b.dataset.key));
+document.querySelector('#stop').onclick = () => send('stop');
+refresh();
+</script>
+</html>
