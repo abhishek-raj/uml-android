@@ -1,40 +1,115 @@
 """Watch the UML console and control the lifetime of a disposable guest."""
 from pathlib import Path
+import os
+import signal
 import socket
 import struct
+import subprocess
 import sys
+import threading
+import time
 
 
-def halt():
+def mconsole(command):
     # Linux arch/um/drivers/mconsole.h, version 2 local datagram protocol.
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as console:
         console.settimeout(10)
         console.bind("")
         console.connect("run/android/mconsole")
-        console.send(struct.pack("=III512s", 0xCAFEBABE, 2, 4, b"halt"))
-        error, _, _ = struct.unpack_from("=III", console.recv(524))
-        if error:
-            raise RuntimeError("UML rejected the halt request")
+        console.send(struct.pack("=III512s", 0xCAFEBABE, 2, len(command), command))
+        reply = bytearray()
+        while True:
+            packet = console.recv(524)
+            error, more, size = struct.unpack_from("=III", packet)
+            reply.extend(packet[12:12+size].rstrip(b"\0"))
+            if error:
+                raise RuntimeError(reply.decode(errors="replace"))
+            if not more:
+                return bytes(reply)
 
 
-server = None
-if "--viewer" in sys.argv:
-    from viewer import start
-    server = start(Path(sys.argv[1]), halt)
-completed = False
-try:
-    with open("boot.log", "wb", buffering=0) as log:
-        for line in sys.stdin.buffer:
-            log.write(line)
-            if not server or line.startswith(b"uml-android:"):
-                sys.stdout.buffer.write(line)
-            if not completed and line.strip() == b"uml-android: sys.boot_completed=1":
-                completed = True
-                if not server:
-                    halt()
-finally:
-    if server:
-        server.shutdown()
-        server.server_close()
-if not completed:
-    raise SystemExit("Android did not report boot completion; see build/android/boot.log")
+def halt():
+    mconsole(b"halt")
+
+
+def run():
+    separator = sys.argv.index("--")
+    limit = int(sys.argv[2])
+    options = sys.argv[3:separator]
+    command = sys.argv[separator + 1:]
+    framebuffer = server = process = None
+    completed = False
+    started = time.monotonic()
+    stop = threading.Event()
+    failure = []
+
+    def shutdown():
+        stop.wait(limit)
+        if process.poll() is not None:
+            return
+        try:
+            halt()
+            process.wait(timeout=15)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            failure.append(str(error))
+            print(f"Unclean shutdown: {error}", file=sys.stderr)
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    worker = None
+    try:
+        if "--shm" in options:
+            from framebuffer import Framebuffer
+            framebuffer = Framebuffer()
+            command.insert(command.index("--"), f"uml_display_fd={framebuffer.fd}")
+            os.environ["UML_RAM_MEMFD"] = "1"
+        inherited = []
+        if framebuffer:
+            inherited.append(framebuffer.fd)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True, pass_fds=inherited)
+        worker = threading.Thread(target=shutdown)
+        worker.start()
+        if "--viewer" in options:
+            from viewer import start
+            server = start(Path(sys.argv[1]), stop.set, framebuffer)
+        with open("boot.log", "wb", buffering=0) as log:
+            for line in process.stdout:
+                log.write(line)
+                if not server or line.startswith(b"uml-android:"):
+                    sys.stdout.buffer.write(line)
+                if not completed and line.strip() == b"uml-android: sys.boot_completed=1":
+                    completed = True
+                    print(f"Boot completed in {time.monotonic() - started:.1f}s", flush=True)
+                    if not server:
+                        stop.set()
+                if framebuffer and line.strip() == b"uml-android: shared display failed":
+                    raise SystemExit("Shared display failed; see build/android/boot.log")
+        status = process.wait()
+        stop.set()
+        worker.join()
+        if failure:
+            raise SystemExit(f"Guest shutdown failed: {failure[0]}")
+        if status:
+            raise SystemExit(f"Guest exited with status {status}")
+        if not completed:
+            raise SystemExit("Android did not report boot completion; see build/android/boot.log")
+    finally:
+        stop.set()
+        if worker:
+            worker.join()
+            process.wait()
+        if server:
+            server.shutdown()
+            server.server_close()
+        if framebuffer:
+            framebuffer.close()
+
+
+if __name__ == "__main__":
+    run()

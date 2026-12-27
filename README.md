@@ -1,7 +1,7 @@
 # UML Android
 
 Build and boot a separate ARM64 Linux kernel inside Termux on an unrooted
-Android phone. Boot ReDroid 12 in a local browser viewer, run a headless
+Android phone. Boot ReDroid 12 in a local browser, run a headless
 boot test, or use a small static `/init` probe. None replaces the phone's kernel.
 
 ## Credits and source provenance
@@ -26,7 +26,8 @@ boot test, or use a small static `/init` probe. None replaces the phone's kernel
 
 This repository adds the on-phone Termux build integration, Bionic host
 header fixes, Binder configuration, a correction to Haven's compatibility
-checker, and the guest init, storage and timing probes. It does not contain
+checker, a UML shared display driver, and the guest init, storage and timing
+probes. It does not contain
 the upstream source trees or distribute compiled kernels.
 
 The kernel and stub are GPL-2.0-only with the Linux syscall exception
@@ -58,7 +59,7 @@ and object cache in `build/native/` and publishes `libvmlinux.so` and
 `libuml-stub.so` in `build/binder/`. Both are executables. `bash build-kernel.sh
 --check-patches` checks the upstream patches without compiling the kernel.
 
-## Interactive Android home screen
+## Browser viewer
 
 ```sh
 UML_RAM_MB=768 bash boot-android.sh --viewer
@@ -70,12 +71,75 @@ private: it controls the guest. Set `UML_OPEN=0` to skip automatic opening.
 Wait for the launcher before tapping or swiping. The controls below the
 screen send Back, Home, Recents and Wake to **the guest only**.
 
-The guest captures PNG frames on demand with `screencap` and uses `cmd input`
-for gestures. The bridge uses a per-boot hostfs directory, not host ADB.
-Software rendering and repeated screen captures can take several seconds per
-update. Use Stop or Ctrl+C in Termux to end the session. Closing the tab
+The default viewer builds `android/GuestDisplay.java` with `javac`, `d8` and
+`$ANDROID_HOME/platforms/android-36/android.jar` (override with `ANDROID_JAR`).
+The helper runs inside ReDroid, not on the phone's Android framework. It
+mirrors the guest's 480x800 display into an ImageReader, skips unchanged
+pixels and publishes the latest requested frame. A separate input thread
+handles gestures. The browser waits for new frames instead of downloading
+the same image repeatedly. The bridge uses per-boot hostfs, not host ADB.
+
+The default `UML_FORMAT=shm` uses an anonymous RAM-backed display buffer.
+Rebuild the UML kernel with `bash build-kernel.sh` if upgrading from a
+file-based viewer. The host creates a per-boot `memfd`, passes it to UML,
+and maps it in the viewer. A guest-only `/dev/uml-display` driver accepts
+one complete 480x800 RGBA frame at a time. The browser gets an immutable
+snapshot over loopback HTTP. This avoids frame files, not all memory copies.
+
+In this mode UML also backs guest RAM with a separate anonymous `memfd`
+instead of its usual temporary file. The Android image, disposable disk
+overlay, logs, and small input and benchmark commands still use storage.
+This is not a guarantee of zero physical writes or of any particular flash
+lifespan. The viewer fails rather than silently saving frames to disk if
+the shared transport cannot start.
+
+For compatibility, explicitly opt into a file-backed transport:
+
+```sh
+UML_FORMAT=jpeg UML_RAM_MB=768 bash boot-android.sh --viewer
+```
+
+`UML_FORMAT=raw` writes 1,536,000 bytes per changed frame through hostfs.
+JPEG writes smaller files. In file modes only, missing tools or a helper
+exit trigger the PNG `screencap` fallback with `cmd input`. Set
+`UML_DISPLAY=legacy` to force that path. All modes use software
+rendering; busy guest apps can still stall. This is not GPU acceleration.
+
+Use Stop or Ctrl+C in Termux to end the session. Closing the tab
 pauses frame requests but does not stop UML. The default viewer timeout is
-30 minutes (`VIEWER_TIMEOUT` in seconds). All guest changes are discarded.
+30 minutes (`VIEWER_TIMEOUT` in seconds).
+
+## Measuring display throughput
+
+The viewer requests 60 Hz by default. `UML_FPS` changes the requested rate;
+the headless test still defaults to 10 Hz. The guest reports SurfaceFlinger's
+refresh period in nanoseconds. A 16,666,666 ns period does **not** imply 60
+distinct frames per second. Capture uses ImageReader notifications and the
+browser requests the next frame as soon as the previous request finishes.
+
+To benchmark, start a disposable viewer from the project directory without
+opening the browser. Keep the local URL in the ignored `build/` directory.
+
+```sh
+UML_OPEN=0 UML_RAM_MB=768 bash boot-android.sh --viewer >build/viewer.log 2>&1
+```
+
+In a second Termux session, wait for `uml-display: mirror ready` in
+`build/android/boot.log`, then run:
+
+```sh
+python3 android/benchmark.py <build/viewer.log
+```
+
+The benchmark draws a moving bar on a guest Surface in 15-second runs.
+Shared mode measures mirror only, then shared delivery twice. File mode
+measures mirror only, JPEG, raw, raw, JPEG to compare formats in reverse order.
+To shorten or reorder it, pass modes as arguments, e.g.
+`python3 android/benchmark.py mirror shm <build/viewer.log`.
+The original viewer format is restored afterwards. Buffer submissions can be
+dropped before composition; HTTP receipt does not measure browser decoding
+or physical screen presentation. Keep other viewer clients closed and stop
+the guest after the test.
 
 ## Android boot test
 
@@ -95,8 +159,8 @@ generic top-down mmap randomization and the sysctls Android init expects.
 The test waits up to `BOOT_TIMEOUT` seconds (default 480). The success
 marker in `build/android/boot.log` is `uml-android: sys.boot_completed=1`.
 The monitor then halts UML via its local management socket and discards
-the writable overlay. This is not a graceful Android shutdown. No guest
-changes persist. No network adapter, host ADB bridge or display is configured.
+the system overlay. All guest changes are discarded.
+No network adapter, host ADB bridge or display is configured.
 Boot completion does not verify that the UI renders correctly.
 
 `probe.sh` defaults to the local build. Without it, the script downloads
@@ -114,6 +178,9 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --disk`: also requires `mkfs.ext4` (e2fsprogs). Writes to a
   disposable 32 MiB ext4 image, flushes it, remounts read-only and verifies
   the data. This tests a local file, not USB storage.
+- `bash probe.sh --shm`: boots the small guest with anonymous RAM, checks
+  that partial writes and premature overwrites fail, and verifies every byte
+  of the shared frame in the host without starting Android.
 - `bash probe.sh --bench`: compare integer arithmetic and raw `getpid` calls
   in the same executable natively and under UML. CPU clock changes affect
   timings. These are not Android app performance measurements.

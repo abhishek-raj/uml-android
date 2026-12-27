@@ -11,34 +11,50 @@ header,nav { display:flex; align-items:center; gap:6px; width:min(100%,540px); p
 header { justify-content:space-between }
 span { color:#9fdacf }
 main { flex:1; min-height:0; width:100%; display:grid; place-items:center }
-img { width:min(100vw,calc((100dvh - 116px)*0.6)); height:auto; touch-action:none;
+canvas { width:min(100vw,calc((100dvh - 116px)*0.6)); height:auto; touch-action:none;
       user-select:none; -webkit-touch-callout:none }
 button { flex:1; min-height:44px; border:0; border-radius:12px; background:#29323c; color:inherit; font:inherit }
 button:active { background:#466070 }
 #stop { flex:none; padding:0 15px; color:#ffb5ac }
 </style>
 <header><strong>ReDroid 12</strong><span id="state">Starting Android…</span><button id="stop">Stop</button></header>
-<main><img id="screen" draggable="false" alt="Waiting for the guest display"></main>
+<main><canvas id="screen" width="480" height="800" aria-label="Android guest display"></canvas></main>
 <nav><button data-key="BACK">Back</button><button data-key="HOME">Home</button>
 <button data-key="APP_SWITCH">Recents</button><button data-key="WAKEUP">Wake</button></nav>
 <script>
 const display = document.querySelector('#screen'), state = document.querySelector('#state');
-let stopped = false, down, lastFrame;
+const context = display.getContext('2d', {alpha:false});
+let stopped = false, down, tag;
+async function draw(response) {
+  if (response.headers.get('Content-Type') === 'application/octet-stream') {
+    const pixels = new Uint8ClampedArray(await response.arrayBuffer());
+    // SurfaceFlinger can leave alpha unset on a fully composed display.
+    for (let i=3; i<pixels.length; i+=4) pixels[i] = 255;
+    context.putImageData(new ImageData(pixels,display.width,display.height),0,0);
+  } else {
+    const frame = await createImageBitmap(await response.blob());
+    try { context.drawImage(frame,0,0,display.width,display.height); }
+    finally { frame.close(); }
+  }
+}
 async function refresh() {
   if (stopped) return;
+  let retry = true;
   try {
     if (!document.hidden) {
-      const response = await fetch('frame');
-      if (response.status === 200) {
-        const url = URL.createObjectURL(await response.blob());
-        display.src = url;
-        if (lastFrame) URL.revokeObjectURL(lastFrame);
-        lastFrame = url;
-        state.textContent = 'Connected';
+      const response = await fetch('frame',{headers:tag ? {'If-None-Match':tag} : {}});
+      retry = response.status !== 200 && response.status !== 304;
+      if (response.status === 200 && !stopped) {
+        await draw(response);
+        tag = response.headers.get('ETag');
+        if (!stopped) state.textContent = 'Connected';
       }
     }
-  } catch { state.textContent = 'Disconnected'; }
-  if (!stopped) setTimeout(refresh, 300);
+  } catch { retry = true; if (!stopped) state.textContent = 'Disconnected'; }
+  if (!stopped) {
+    if (retry) setTimeout(refresh, 500);
+    else refresh();
+  }
 }
 async function send(path) {
   try {
@@ -50,12 +66,12 @@ async function send(path) {
 function point(e) {
   const r = display.getBoundingClientRect();
   const scale = (n, size) => Math.max(0, Math.min(size-1, Math.floor(n*size)));
-  return [scale((e.clientX-r.left)/r.width,display.naturalWidth),
-          scale((e.clientY-r.top)/r.height,display.naturalHeight)];
+  return [scale((e.clientX-r.left)/r.width,display.width),
+          scale((e.clientY-r.top)/r.height,display.height)];
 }
 display.oncontextmenu = e => e.preventDefault();
 display.onpointerdown = e => {
-  if (!e.isPrimary || !display.naturalWidth) return;
+  if (!e.isPrimary || !tag) return;
   display.setPointerCapture(e.pointerId);
   down = [...point(e),e.timeStamp];
 };

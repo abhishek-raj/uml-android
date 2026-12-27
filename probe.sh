@@ -30,6 +30,11 @@ clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
 (cd root && printf 'dev\ninit\n' | cpio -o -H newc --owner=0:0) > init.cpio
 disk=()
 args=()
+launcher=()
+if [[ ${1:-} == --shm ]]; then
+    args=(-- --shm)
+    launcher=(python3 -B ../android/probe_display.py)
+fi
 if [[ ${1:-} == --bench ]]; then
     echo "Native Termux:"
     ./root/init --bench
@@ -44,9 +49,10 @@ if [[ ${1:-} == --disk ]]; then
     mkfs.ext4 -q -F "$image"
     disk=("ubd0=$image")
 fi
-timeout -k 3 45 "$UML_DIR/libvmlinux.so" mem=128M "uml_dir=$work/run" \
+"${launcher[@]}" timeout -k 3 45 "$UML_DIR/libvmlinux.so" mem=128M "uml_dir=$work/run" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
     "initrd=$work/init.cpio" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
 grep -q 'probe: Binder PASS' boot.log
+if [[ ${1:-} == --shm ]]; then grep -q 'probe: display PASS' boot.log; fi
 if (( ${#disk[@]} )); then grep -q 'probe: ext4 PASS' boot.log; fi

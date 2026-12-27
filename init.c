@@ -65,6 +65,21 @@ static int probe_disk(void) {
     return 0;
 }
 
+static int probe_display(void) {
+    static unsigned char pixels[480 * 800 * 4];
+    unsigned char requested;
+    int fd = open("/dev/uml-display", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 1;
+    memset(pixels, 0xa5, sizeof(pixels));
+    int failed = read(fd, &requested, 1) != 1 || requested != 1 ||
+                 write(fd, pixels, 1) != -1 || errno != EINVAL ||
+                 write(fd, pixels, sizeof(pixels)) != sizeof(pixels) ||
+                 read(fd, &requested, 1) != 1 || requested != 0 ||
+                 write(fd, pixels, sizeof(pixels)) != -1 || errno != EAGAIN;
+    close(fd);
+    return failed;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
@@ -85,6 +100,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/hwbinder");
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--shm"))
+            printf("probe: display %s\n", probe_display() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bench")) {
             struct sysinfo s;
             if (!sysinfo(&s))
