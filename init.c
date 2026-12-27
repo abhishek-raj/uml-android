@@ -1,0 +1,104 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/android/binder.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/reboot.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysinfo.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+
+static long long now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static void benchmark(void) {
+    unsigned long long x = now_ns();
+    for (int round = 0; round < 5; ++round) {
+        long long start = now_ns();
+        for (int i = 0; i < 100000000; ++i)
+            x = x * 6364136223846793005ULL + 1;
+        long long cpu = now_ns() - start;
+        start = now_ns();
+        for (int i = 0; i < 20000; ++i)
+            if (syscall(SYS_getpid) < 0) return;
+        printf("bench: cpu_us=%lld getpid_ns=%lld checksum=%llu\n",
+               cpu / 1000, (now_ns() - start) / 20000, x);
+    }
+}
+
+static int probe(const char *path) {
+    struct binder_version v = {0};
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0 || ioctl(fd, BINDER_VERSION, &v) < 0) {
+        printf("probe: %s: %s\n", path, strerror(errno));
+        if (fd >= 0) close(fd);
+        return 1;
+    }
+    close(fd);
+    printf("probe: %s protocol %d\n", path, v.protocol_version);
+    return v.protocol_version != BINDER_CURRENT_PROTOCOL_VERSION;
+}
+
+static int probe_disk(void) {
+    if (mkdir("/mnt", 0755) || mount("/dev/ubda", "/mnt", "ext4", 0, NULL))
+        return 1;
+    int fd = open("/mnt/probe", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (fd < 0 || write(fd, "uml", 3) != 3 || fsync(fd) || close(fd) ||
+        umount("/mnt") || mount("/dev/ubda", "/mnt", "ext4", MS_RDONLY, NULL))
+        return 1;
+    char data[3];
+    fd = open("/mnt/probe", O_RDONLY);
+    if (fd < 0 || read(fd, data, sizeof(data)) != 3 || close(fd) || umount("/mnt"))
+        return 1;
+    if (memcmp(data, "uml", 3)) {
+        errno = EIO;
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
+        benchmark();
+        return 0;
+    }
+    if (getpid() != 1) return 1;
+    struct utsname info;
+    uname(&info);
+    setbuf(stdout, NULL);
+    printf("probe: guest %s %s pid=1\n", info.release, info.machine);
+    if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL)) {
+        printf("probe: devtmpfs failed: %s\n", strerror(errno));
+    } else if (mkdir("/dev/binderfs", 0755) ||
+               mount("binder", "/dev/binderfs", "binder", 0, NULL)) {
+        printf("probe: binderfs failed: %s\n", strerror(errno));
+    } else {
+        int failed = probe("/dev/binderfs/binder");
+        failed |= probe("/dev/binderfs/hwbinder");
+        failed |= probe("/dev/binderfs/vndbinder");
+        printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--bench")) {
+            struct sysinfo s;
+            if (!sysinfo(&s))
+                printf("bench: guest total=%lu free=%lu KiB\n",
+                       s.totalram * s.mem_unit / 1024, s.freeram * s.mem_unit / 1024);
+            benchmark();
+        }
+        if (argc >= 2 && !strcmp(argv[1], "--disk")) {
+            if (probe_disk())
+                printf("probe: ext4 FAIL: %s\n", strerror(errno));
+            else
+                printf("probe: ext4 PASS\n");
+        }
+    }
+    reboot(RB_POWER_OFF);
+    return 1;
+}

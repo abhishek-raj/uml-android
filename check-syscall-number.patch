@@ -1,0 +1,8 @@
+--- a/tools/um-arm64/harness/check-app-seccomp.sh
++++ b/tools/um-arm64/harness/check-app-seccomp.sh
+@@ -88,2 +88,4 @@
+-            if words[j] in targets:
++            # A new movz x8/w8, #imm replaces the syscall number, including
++            # when the next libc wrapper is not in the restricted set.
++            if (words[j] & 0x7fe0001f) == 0x52800008:
+                 break

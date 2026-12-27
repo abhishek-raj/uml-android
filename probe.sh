@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+work="$PWD/build"
+mkdir -p "$work"/{root/dev,share,run}
+cd "$work"
+fetch() {
+    if [[ ! -e $1 ]]; then
+        curl -fLsS --max-time 180 -o "$1.part" \
+            "https://github.com/GlassOnTin/uml-transport/releases/download/uml-guest-10/$1"
+        echo "$2  $1.part" | sha256sum -c -
+        mv "$1.part" "$1"
+    fi
+    echo "$2  $1" | sha256sum -c -
+    chmod 700 "$1"
+}
+if [[ -z ${UML_DIR:-} && -x $work/binder/libvmlinux.so ]]; then
+    UML_DIR=$work/binder
+fi
+if [[ -z ${UML_DIR:-} ]]; then
+    fetch libvmlinux.so 246d84a1401438b14766f5a70f1f11b67f8e9eb29d8cabff4922c6c7c774ab6c
+    fetch libuml-stub.so 83f51f7c45133daa135b595562b09c5e2829f1d0f1e00b7fce2a7695370781fc
+    UML_DIR=$work
+fi
+ndk=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}
+toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
+    -L"$toolchain/lib/clang/18/lib/linux/aarch64" \
+    -static -Os -Wall -Wextra -Werror ../init.c -o root/init
+(cd root && printf 'dev\ninit\n' | cpio -o -H newc --owner=0:0) > init.cpio
+disk=()
+args=()
+if [[ ${1:-} == --bench ]]; then
+    echo "Native Termux:"
+    ./root/init --bench
+    echo "UML:"
+    args=(-- --bench)
+fi
+if [[ ${1:-} == --disk ]]; then
+    args=(-- --disk)
+    image=$(mktemp "$work/test-disk.XXXXXXXX")
+    trap 'rm -f "$image"' EXIT
+    truncate -s 32M "$image"
+    mkfs.ext4 -q -F "$image"
+    disk=("ubd0=$image")
+fi
+timeout -k 3 45 "$UML_DIR/libvmlinux.so" mem=128M "uml_dir=$work/run" \
+    "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
+    "initrd=$work/init.cpio" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
+    ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
+grep -q 'probe: Binder PASS' boot.log
+if (( ${#disk[@]} )); then grep -q 'probe: ext4 PASS' boot.log; fi
