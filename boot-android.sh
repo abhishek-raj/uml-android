@@ -14,8 +14,8 @@ flock -n 9 || { echo "Another guest is using this image" >&2; exit 1; }
 mode=
 for option in "$@"; do
     case $option in
-        --viewer|--prepare) [[ -z $mode ]] || exit 2; mode=$option ;;
-        *) echo "Usage: bash boot-android.sh [--prepare|--viewer]" >&2; exit 2 ;;
+        --viewer|--surface|--prepare) [[ -z $mode ]] || exit 2; mode=$option ;;
+        *) echo "Usage: bash boot-android.sh [--prepare|--viewer|--surface]" >&2; exit 2 ;;
     esac
 done
 if [[ ! -f root.img ]]; then
@@ -44,10 +44,14 @@ fps=${UML_FPS:-10}
 display=${UML_DISPLAY:-mirror}
 format=${UML_FORMAT:-shm}
 case $mode in
-    --viewer)
+    --viewer|--surface)
         viewer=("$mode")
         limit=${VIEWER_TIMEOUT:-1800}
         fps=${UML_FPS:-60}
+        if [[ $mode == --surface ]]; then
+            display=mirror
+            format=shm
+        fi
         ;;
 esac
 [[ $fps =~ ^[1-9][0-9]{0,2}$ ]] || { echo "Invalid UML_FPS" >&2; exit 2; }

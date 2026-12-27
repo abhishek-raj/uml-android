@@ -75,9 +75,13 @@ def run():
                                    start_new_session=True, pass_fds=inherited)
         worker = threading.Thread(target=shutdown)
         worker.start()
-        if "--viewer" in options:
-            from viewer import start
-            server = start(Path(sys.argv[1]), stop.set, framebuffer)
+        if "--viewer" in options or "--surface" in options:
+            if "--surface" in options:
+                from surface import start
+                server = start(Path(sys.argv[1]), stop.set, framebuffer, False)
+            else:
+                from viewer import start
+                server = start(Path(sys.argv[1]), stop.set, framebuffer)
         with open("boot.log", "wb", buffering=0) as log:
             for line in process.stdout:
                 log.write(line)

@@ -1,7 +1,7 @@
 # UML Android
 
 Build and boot a separate ARM64 Linux kernel inside Termux on an unrooted
-Android phone. Boot ReDroid 12 in a local browser, run a headless
+Android phone. Boot ReDroid 12 in a native SurfaceView or a local browser, run a headless
 boot test, or use a small static `/init` probe. None replaces the phone's kernel.
 
 ## Credits and source provenance
@@ -58,6 +58,34 @@ Set `JOBS` to change the default three build jobs. The build keeps its source
 and object cache in `build/native/` and publishes `libvmlinux.so` and
 `libuml-stub.so` in `build/binder/`. Both are executables. `bash build-kernel.sh
 --check-patches` checks the upstream patches without compiling the kernel.
+
+## Native Android screen
+
+UML Display is a small companion APK, not a standalone VM. Termux boots the
+guest. The app shows its screen without a browser and forwards taps, swipes,
+long presses and the navigation buttons only to the guest. The screen stays
+awake while the connected app is visible.
+
+```sh
+# In Termux, with the Android SDK and kernel built as above:
+bash build-surface.sh
+adb install -r build/surface/uml-display.apk
+UML_RAM_MB=768 bash boot-android.sh --surface
+```
+
+Install the APK once (and after changing the companion). Without ADB, use
+`termux-open build/surface/uml-display.apk` and follow Android's installer.
+The build needs `aapt2`, `apksigner`, `zip`, `javac`, `d8` and the SDK jar.
+The launcher opens UML Display with a new per-boot session. Starting the app
+alone does not start a guest. Wait for **Live**; the first boot can take
+several minutes. Use **Stop** or Ctrl+C in Termux to end the session.
+
+`--surface` requires the RAM-backed UML display driver and uses a persistent
+loopback connection instead of HTTP. The host app only connects to 127.0.0.1.
+Termux sends one raw RGBA frame at a time from the display mailbox. Android
+scales the 480x800 surface. No frame files, image codec or WebView are used.
+Switching away pauses requests, not the VM; the same 30-minute viewer limit
+applies. The guest still renders in software.
 
 ## Browser viewer
 
