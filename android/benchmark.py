@@ -6,6 +6,8 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+from viewer import wake_guest
+
 
 def command(share, action):
     result = share / "stats"
@@ -15,6 +17,7 @@ def command(share, action):
     tmp = share / "next"
     tmp.write_text(action + "\n")
     tmp.replace(share / "event")
+    wake_guest(share)
     return result
 
 

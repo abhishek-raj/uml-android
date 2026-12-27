@@ -22,6 +22,7 @@ import android.view.SurfaceControl;
 
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -122,7 +123,18 @@ public final class GuestDisplay {
         }
     }
 
+    private static FileInputStream openWake() {
+        try {
+            return new FileInputStream("/dev/ttyS1");
+        } catch (IOException e) {
+            System.err.println("uml-display: polling for input: " + e);
+            return null;
+        }
+    }
+
     private void receiveInput() {
+        FileInputStream wake = openWake();
+        byte[] wakeups = new byte[64];
         while (true) {
             try {
                 if (EVENT.isFile()) {
@@ -140,6 +152,13 @@ public final class GuestDisplay {
             } catch (Exception e) {
                 System.err.println("uml-display: input failed: " + e);
             }
+            // The host sends a line after publishing each event file.
+            try {
+                if (wake != null && wake.read(wakeups) > 0) continue;
+            } catch (IOException e) {
+                System.err.println("uml-display: input wake failed: " + e);
+            }
+            wake = null;
             SystemClock.sleep(12);
         }
     }

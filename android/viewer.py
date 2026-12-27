@@ -10,6 +10,19 @@ import threading
 import time
 
 
+def wake_guest(share):
+    try:
+        fd = os.open(share.parent / "wake", os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        os.write(fd, b"\n")
+    except BlockingIOError:
+        pass  # Unread wakeups are already queued.
+    finally:
+        os.close(fd)
+
+
 def publish_event(share, event):
     if not re.fullmatch(r"HOME|BACK|APP_SWITCH|WAKEUP|tap [0-9]{1,4} [0-9]{1,4}|swipe(?: [0-9]{1,4}){5}", event):
         return 400
@@ -18,6 +31,7 @@ def publish_event(share, event):
     tmp = share / "next"
     tmp.write_text(event + "\n")
     tmp.replace(share / "event")
+    wake_guest(share)
     return 200
 
 

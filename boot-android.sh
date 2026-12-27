@@ -44,6 +44,15 @@ if [[ ! -f .prepared || root.img -nt .prepared || "$base/android/boot-probe.rc" 
     install_guest "$base/android/boot-probe.rc" /system/etc/init/uml-boot-probe.rc
     touch .prepared
 fi
+bluetooth=${UML_BLUETOOTH:-0}
+[[ $bluetooth == 0 || $bluetooth == 1 ]] || { echo "Invalid UML_BLUETOOTH" >&2; exit 2; }
+if [[ $bluetooth == 1 ]]; then
+    echo '<permissions/>' > bluetooth.xml
+else
+    echo '<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>' > bluetooth.xml
+fi
+chmod 644 bluetooth.xml  # system_server is not root; debugfs copies the mode.
+install_guest "$work/bluetooth.xml" /system/etc/permissions/uml-bluetooth.xml
 if [[ $mode == --prepare ]]; then exit 0; fi
 disk=()
 init=/init
@@ -129,7 +138,7 @@ grep -qx 'CONFIG_PAGE_SIZE_4KB=y' "$kernel/kernel.config" || {
 overlay=$(mktemp -d "$work/boot.XXXXXXXX")
 mkdir "$overlay/share"
 cleanup() {
-    rm -f "$overlay/disk.cow" "$overlay/share/"{frame.png,next.png,frame.jpg,frame.rgba,next.frame,raw,event,next,active,stats,stats.tmp,redraw}
+    rm -f "$overlay/disk.cow" "$overlay/wake" "$overlay/share/"{frame.png,next.png,frame.jpg,frame.rgba,next.frame,raw,event,next,active,stats,stats.tmp,redraw}
     rmdir "$overlay/share" "$overlay"
 }
 trap cleanup EXIT
@@ -158,5 +167,6 @@ python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${v
     androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
     androidboot.redroid_width=480 androidboot.redroid_height=800 \
     androidboot.redroid_dpi=160 "androidboot.redroid_fps=$fps" \
+    "androidboot.uml_bluetooth=$bluetooth" \
     "androidboot.uml_viewer=$(( ${#viewer[@]} > 0 ))" "androidboot.uml_mirror=$mirror" \
     "androidboot.uml_shm=$shm" "androidboot.uml_persistent=$persistent"

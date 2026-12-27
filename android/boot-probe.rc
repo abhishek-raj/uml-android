@@ -19,6 +19,17 @@ service uml-logcat /system/bin/logcat -b main -b system -b crash -v brief -f /de
     user root
     group root log readproc
 
+# ReDroid's simulated controller busy-polls, and the Bluetooth app crash-loops.
+# This file is parsed before /vendor, so this definition replaces the vendor one.
+service vendor.bluetooth-1-1 /vendor/bin/hw/android.hardware.bluetooth@1.1-service.sim
+    class hal
+    user bluetooth
+    group bluetooth
+    disabled
+
+on boot && property:ro.boot.uml_bluetooth=1
+    enable vendor.bluetooth-1-1
+
 on boot
     write /dev/kmsg "uml-android: boot"
 

@@ -217,6 +217,10 @@ fresh `/data` can take longer while Android compiles system components.
 `android/uml-mmap.patch` enables Linux's generic top-down
 mmap randomization and the sysctls Android init expects.
 
+Bluetooth is off by default: ReDroid only has a simulated controller, and
+its Bluetooth app crash-loops here. Set `UML_BLUETOOTH=1` to enable it.
+Neither setting can reach the phone's Bluetooth hardware.
+
 The test waits up to `BOOT_TIMEOUT` seconds (default 480). The success
 marker in `build/android/boot.log` is `uml-android: sys.boot_completed=1`.
 The monitor then halts UML via its local management socket and discards

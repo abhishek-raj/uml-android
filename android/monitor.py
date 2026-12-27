@@ -52,7 +52,7 @@ def run():
     options = sys.argv[3:separator]
     persistent = "--persistent" in options
     command = sys.argv[separator + 1:]
-    framebuffer = server = process = None
+    framebuffer = server = process = wake = None
     completed = False
     mounted = False
     started = time.monotonic()
@@ -87,6 +87,13 @@ def run():
         inherited = [8] if persistent else []
         if framebuffer:
             inherited.append(framebuffer.fd)
+        if "--viewer" in options or "--surface" in options:
+            # A guest serial line lets the input thread sleep between events.
+            path = Path(sys.argv[1]).parent / "wake"
+            os.mkfifo(path, 0o600)
+            wake = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            command.insert(command.index("--"), f"ssl1=fd:{wake},null")
+            inherited.append(wake)
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True, pass_fds=inherited)
         worker = threading.Thread(target=shutdown)
@@ -133,6 +140,8 @@ def run():
             server.server_close()
         if framebuffer:
             framebuffer.close()
+        if wake is not None:
+            os.close(wake)
 
 
 if __name__ == "__main__":
