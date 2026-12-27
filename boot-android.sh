@@ -12,12 +12,19 @@ exec 9>boot.lock
 flock -n 9 || { echo "Another guest is using this image" >&2; exit 1; }
 
 mode=
+storage=
 for option in "$@"; do
     case $option in
         --viewer|--surface|--prepare) [[ -z $mode ]] || exit 2; mode=$option ;;
-        *) echo "Usage: bash boot-android.sh [--prepare|--viewer|--surface]" >&2; exit 2 ;;
+        --persistent|--disposable) [[ -z $storage ]] || exit 2; storage=$option ;;
+        *) echo "Usage: bash boot-android.sh [--prepare|--viewer|--surface] [--persistent|--disposable]" >&2; exit 2 ;;
     esac
 done
+if [[ -z $storage ]]; then
+    storage=--disposable
+    if [[ $mode == --viewer || $mode == --surface ]]; then storage=--persistent; fi
+fi
+
 if [[ ! -f root.img ]]; then
     python3 "$base/android/fetch.py"
     truncate -s 3G root.img.part
@@ -38,6 +45,41 @@ if [[ ! -f .prepared || root.img -nt .prepared || "$base/android/boot-probe.rc" 
     touch .prepared
 fi
 if [[ $mode == --prepare ]]; then exit 0; fi
+disk=()
+init=/init
+persistent=0
+if [[ $storage == --persistent ]]; then
+    persistent=1
+    state=$HOME/.local/share/uml-android
+    mkdir -p "$state"
+    exec 8>"$state/userdata.lock"
+    flock -n 8 || { echo "Persistent /data is already in use" >&2; exit 1; }
+    data=$state/userdata.img
+    if [[ ! -e $data ]]; then
+        tmp=$(mktemp "$state/new.XXXXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        truncate -s 3G "$tmp"
+        mkfs.ext4 -q -F -m 0 -L userdata "$tmp"
+        mv -n "$tmp" "$data"
+        trap - EXIT
+    fi
+    # Replay the ext4 journal after interruption. Never reformat an existing image.
+    e2fsck -p "$data" || {
+        status=$?
+        if (( status != 1 )); then echo "Check failed: $data (exit $status)" >&2; exit 1; fi
+    }
+    if [[ ! -f userdata-init || "$base/android/userdata-init.c" -nt userdata-init ]]; then
+        ndk=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}
+        toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+        clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
+            -L"$toolchain/lib/clang/18/lib/linux/aarch64" -static -Os -Wall -Wextra -Werror \
+            "$base/android/userdata-init.c" -o userdata-init
+    fi
+    install_guest "$work/userdata-init" /uml-init
+    init=/uml-init
+    disk=("ubd1=$data")
+    echo "Persistent /data: $data"
+fi
 viewer=()
 limit=${BOOT_TIMEOUT:-480}
 fps=${UML_FPS:-10}
@@ -83,7 +125,7 @@ grep -qx 'CONFIG_PAGE_SIZE_4KB=y' "$kernel/kernel.config" || {
     exit 1
 }
 
-# The system disk is always disposable.
+# The system disk is always disposable. Persistent /data is a separate device.
 overlay=$(mktemp -d "$work/boot.XXXXXXXX")
 mkdir "$overlay/share"
 cleanup() {
@@ -106,15 +148,15 @@ if (( mirror )); then
     esac
 fi
 ulimit -c 0
-python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "${viewer[@]}" -- \
-    "$kernel/libvmlinux.so" \
+python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" -- \
+    "$kernel/libvmlinux.so" "${disk[@]}" \
     "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \
     "stub_exe=$kernel/libuml-stub.so" "ubd0=$overlay/disk.cow,$work/root.img" \
     root=/dev/ubda rootfstype=ext4 rw con=null con0=null,fd:1 ssl=null \
-    panic=1 printk.devkmsg=on ignore_loglevel init=/init -- qemu=1 androidboot.hardware=redroid \
+    panic=1 printk.devkmsg=on ignore_loglevel "init=$init" -- qemu=1 androidboot.hardware=redroid \
     androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
     androidboot.redroid_width=480 androidboot.redroid_height=800 \
     androidboot.redroid_dpi=160 "androidboot.redroid_fps=$fps" \
     "androidboot.uml_viewer=$(( ${#viewer[@]} > 0 ))" "androidboot.uml_mirror=$mirror" \
-    "androidboot.uml_shm=$shm"
+    "androidboot.uml_shm=$shm" "androidboot.uml_persistent=$persistent"

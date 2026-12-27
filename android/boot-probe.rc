@@ -4,12 +4,17 @@ on early-init
     setprop dalvik.vm.usejit false
     setprop dalvik.vm.usejitprofiles false
 
+on early-init && property:ro.boot.uml_persistent=1
+    # Android init disables SysRq. Permit only sync (16) and remount-ro (32)
+    # for the UML management console inside this guest.
+    write /proc/sys/kernel/sysrq 48
+
 on post-fs-data
     write /dev/kmsg "uml-android: post-fs-data"
     mount fusectl none /sys/fs/fuse/connections
     start uml-logcat
 
-service uml-logcat /system/bin/logcat -b main -b system -b crash -v brief -f /dev/kmsg AndroidRuntime:V Zygote:V DEBUG:V ActivityManager:I vold:I *:E
+service uml-logcat /system/bin/logcat -b main -b system -b crash -v brief -f /dev/kmsg AndroidRuntime:V Zygote:V DEBUG:V ActivityManager:I ActivityTaskManager:I vold:I *:E
     disabled
     oneshot
     user root

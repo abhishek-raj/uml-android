@@ -59,6 +59,34 @@ and object cache in `build/native/` and publishes `libvmlinux.so` and
 `libuml-stub.so` in `build/binder/`. Both are executables. `bash build-kernel.sh
 --check-patches` checks the upstream patches without compiling the kernel.
 
+## Persistent user data
+
+`--surface` and `--viewer` share the same persistent `/data` by default.
+Apps, settings, and internal user files live in
+`~/.local/share/uml-android/userdata.img`, a private sparse ext4 image with
+a 3 GiB capacity. It grows as data is written. It is outside `build/` and
+is not part of the Git repository. Clearing Termux's app data removes it.
+This is not an encrypted or isolated environment for sensitive data.
+
+```sh
+bash boot-android.sh --surface              # keep apps and settings
+bash boot-android.sh --viewer --disposable  # isolated temporary session
+bash boot-android.sh --persistent           # headless boot using saved data
+```
+
+Headless runs are disposable unless explicitly marked `--persistent`.
+The system disk always uses a temporary overlay. Persistent boots attach
+the second disk before Android init; a failed mount stops the boot instead
+of silently using fresh data. This is a fresh boot, not a RAM snapshot.
+
+Use **Stop** or Ctrl+C and wait for `/data remounted read-only` and the
+launcher to exit before copying the image for a backup. The timeout uses
+the same stop path. UML syncs and remounts the guest block filesystems
+read-only before halting. This protects the filesystem but does not give
+every Android app a graceful shutdown; save your work first. After a host
+kill the launcher runs `e2fsck -p` to replay the journal and refuses to
+reformat a damaged image. Keep enough free phone storage for disk growth.
+
 ## Native Android screen
 
 UML Display is a small companion APK, not a standalone VM. Termux boots the
@@ -149,7 +177,7 @@ To benchmark, start a disposable viewer from the project directory without
 opening the browser. Keep the local URL in the ignored `build/` directory.
 
 ```sh
-UML_OPEN=0 UML_RAM_MB=768 bash boot-android.sh --viewer >build/viewer.log 2>&1
+UML_OPEN=0 UML_RAM_MB=768 bash boot-android.sh --viewer --disposable >build/viewer.log 2>&1
 ```
 
 In a second Termux session, wait for `uml-display: mirror ready` in
@@ -187,7 +215,7 @@ generic top-down mmap randomization and the sysctls Android init expects.
 The test waits up to `BOOT_TIMEOUT` seconds (default 480). The success
 marker in `build/android/boot.log` is `uml-android: sys.boot_completed=1`.
 The monitor then halts UML via its local management socket and discards
-the system overlay. All guest changes are discarded.
+the system overlay. Only `--persistent` retains headless `/data`.
 No network adapter, host ADB bridge or display is configured.
 Boot completion does not verify that the UI renders correctly.
 

@@ -28,7 +28,21 @@ def mconsole(command):
                 return bytes(reply)
 
 
-def halt():
+def halt(persistent=False):
+    if persistent:
+        # ReDroid ignores the usual Android powerctl request. Drain writes
+        # and verify the guest kernel's read-only remount before halting.
+        mconsole(b"sysrq s")
+        mconsole(b"sysrq u")
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            mounts = mconsole(b"proc 1/mounts").splitlines()
+            if any(line.startswith(b"/dev/ubdb /data ext4 ro,") for line in mounts):
+                print("uml-android: /data remounted read-only", flush=True)
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("Cannot verify read-only /data")
     mconsole(b"halt")
 
 
@@ -36,9 +50,11 @@ def run():
     separator = sys.argv.index("--")
     limit = int(sys.argv[2])
     options = sys.argv[3:separator]
+    persistent = "--persistent" in options
     command = sys.argv[separator + 1:]
     framebuffer = server = process = None
     completed = False
+    mounted = False
     started = time.monotonic()
     stop = threading.Event()
     failure = []
@@ -48,7 +64,7 @@ def run():
         if process.poll() is not None:
             return
         try:
-            halt()
+            halt(persistent and mounted)
             process.wait(timeout=15)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             failure.append(str(error))
@@ -68,7 +84,7 @@ def run():
             framebuffer = Framebuffer()
             command.insert(command.index("--"), f"uml_display_fd={framebuffer.fd}")
             os.environ["UML_RAM_MEMFD"] = "1"
-        inherited = []
+        inherited = [8] if persistent else []
         if framebuffer:
             inherited.append(framebuffer.fd)
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -78,7 +94,7 @@ def run():
         if "--viewer" in options or "--surface" in options:
             if "--surface" in options:
                 from surface import start
-                server = start(Path(sys.argv[1]), stop.set, framebuffer, False)
+                server = start(Path(sys.argv[1]), stop.set, framebuffer, persistent)
             else:
                 from viewer import start
                 server = start(Path(sys.argv[1]), stop.set, framebuffer)
@@ -87,7 +103,11 @@ def run():
                 log.write(line)
                 if not server or line.startswith(b"uml-android:"):
                     sys.stdout.buffer.write(line)
+                if line.startswith(b"uml-android: persistent /data mounted"):
+                    mounted = True
                 if not completed and line.strip() == b"uml-android: sys.boot_completed=1":
+                    if persistent and not mounted:
+                        raise SystemExit("Persistent /data was not mounted")
                     completed = True
                     print(f"Boot completed in {time.monotonic() - started:.1f}s", flush=True)
                     if not server:
