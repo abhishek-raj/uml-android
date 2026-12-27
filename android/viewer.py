@@ -24,7 +24,8 @@ def wake_guest(share):
 
 
 def publish_event(share, event):
-    if not re.fullmatch(r"HOME|BACK|APP_SWITCH|WAKEUP|tap [0-9]{1,4} [0-9]{1,4}|swipe(?: [0-9]{1,4}){5}", event):
+    if not re.fullmatch(r"HOME|BACK|APP_SWITCH|WAKEUP|tap [0-9]{1,4} [0-9]{1,4}|swipe(?: [0-9]{1,4}){5}|"
+                        r"(?:down|move|up) [0-9]{1,4} [0-9]{1,4} [0-9]{1,7}|cancel", event):
         return 400
     if (share / "event").exists():
         return 409

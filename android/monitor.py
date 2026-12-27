@@ -46,11 +46,47 @@ def halt(persistent=False):
     mconsole(b"halt")
 
 
+def parse_cpus(text):
+    cpus = set()
+    for part in text.split(","):
+        span, _, step = part.partition(":")
+        first, _, last = span.partition("-")
+        cpus.update(range(int(first), int(last or first) + 1, int(step or 1)))
+    return cpus
+
+
+def keep_cpus(pid, cpus, stop):
+    """Android resets affinity when it moves Termux between cpusets on app switches."""
+    repeat = False
+    while not stop.wait(1):
+        try:
+            changed = not os.sched_getaffinity(pid) <= cpus
+            if not changed and not repeat:
+                continue
+            threads = [int(task) for task in os.listdir(f"/proc/{pid}/task")]
+        except OSError:
+            continue
+        # A second pass catches guest processes created during the first.
+        repeat = changed
+        for entry in os.listdir("/proc"):
+            try:
+                if entry.isdigit() and int(entry) != pid and os.getsid(int(entry)) == pid:
+                    threads.append(int(entry))
+            except OSError:
+                pass
+        for thread in threads:
+            try:
+                os.sched_setaffinity(thread, cpus)
+            except OSError:
+                pass  # It exited, or these CPUs are currently unavailable.
+
+
 def run():
     separator = sys.argv.index("--")
     limit = int(sys.argv[2])
     options = sys.argv[3:separator]
     persistent = "--persistent" in options
+    cpus = [parse_cpus(option[7:]) for option in options if option.startswith("--cpus=")]
     command = sys.argv[separator + 1:]
     framebuffer = server = process = wake = None
     completed = False
@@ -98,6 +134,8 @@ def run():
                                    start_new_session=True, pass_fds=inherited)
         worker = threading.Thread(target=shutdown)
         worker.start()
+        if cpus:
+            threading.Thread(target=keep_cpus, args=(process.pid, cpus[0], stop), daemon=True).start()
         if "--viewer" in options or "--surface" in options:
             if "--surface" in options:
                 from surface import start

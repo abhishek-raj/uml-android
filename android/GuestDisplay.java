@@ -48,10 +48,18 @@ public final class GuestDisplay {
     private final Object input = InputManager.class.getMethod("getInstance").invoke(null);
     private final Method inject = InputManager.class.getMethod("injectInputEvent", InputEvent.class, int.class);
 
+    private boolean touching;
+    private long touchStart;
+    private float touchX, touchY;
+
     private GuestDisplay() throws Exception {}
 
     private void motion(int action, long start, float x, float y) throws Exception {
-        MotionEvent event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0);
+        motion(action, start, SystemClock.uptimeMillis(), x, y);
+    }
+
+    private void motion(int action, long start, long time, float x, float y) throws Exception {
+        MotionEvent event = MotionEvent.obtain(start, time, action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try {
             inject.invoke(input, event, 0);
@@ -60,7 +68,39 @@ public final class GuestDisplay {
         }
     }
 
+    private void cancelTouch() throws Exception {
+        if (!touching) return;
+        touching = false;
+        motion(MotionEvent.ACTION_CANCEL, touchStart, touchX, touchY);
+    }
+
+    // Fields: down|move|up, x, y, milliseconds since the finger went down.
+    private void drag(String[] fields) throws Exception {
+        boolean down = "down".equals(fields[0]);
+        if (down) {
+            cancelTouch();
+            touchStart = SystemClock.uptimeMillis();
+        } else if (!touching) {
+            return;
+        }
+        touchX = Integer.parseInt(fields[1]);
+        touchY = Integer.parseInt(fields[2]);
+        touching = !"up".equals(fields[0]);
+        // Host timing keeps fling speed right when delivery is uneven.
+        long time = Math.min(SystemClock.uptimeMillis(), touchStart + Long.parseLong(fields[3]));
+        motion(down ? MotionEvent.ACTION_DOWN : touching ? MotionEvent.ACTION_MOVE
+                : MotionEvent.ACTION_UP, touchStart, time, touchX, touchY);
+    }
+
     private void dispatch(String[] fields) throws Exception {
+        if ("cancel".equals(fields[0])) {
+            cancelTouch();
+            return;
+        }
+        if (fields.length == 4) {
+            drag(fields);
+            return;
+        }
         long start = SystemClock.uptimeMillis();
         if (fields.length == 1) {
             int code = KeyEvent.keyCodeFromString("KEYCODE_" + fields[0]);

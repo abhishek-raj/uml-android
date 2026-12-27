@@ -1,4 +1,5 @@
 """Stream raw shared-buffer frames to UML Display over one loopback connection."""
+from collections import deque
 import secrets
 import select
 import socket
@@ -37,6 +38,12 @@ def start(share, halt, framebuffer, persistent):
                 return
 
         def stream(self, client):
+            events = deque(["cancel"] if self.server.cancel_owed else [])
+            # Don't leave the guest holding a finger down after a disconnect.
+            self.server.cancel_owed = True
+            self.exchange(client, events)
+
+        def exchange(self, client, events):
             pending = False
             data = b""
             # A reconnect can immediately draw the last stable frame. Don't
@@ -44,7 +51,7 @@ def start(share, halt, framebuffer, persistent):
             first = True
             memory = framebuffer.memory
             while not stopping.is_set():
-                readable, _, _ = select.select([client], [], [], 0.004 if pending else 0.25)
+                readable, _, _ = select.select([client], [], [], 0.004 if pending or events else 0.25)
                 if readable:
                     chunk = client.recv(512)
                     if not chunk:
@@ -61,9 +68,17 @@ def start(share, halt, framebuffer, persistent):
                             halt()
                             return
                         else:
-                            publish_event(share, line.decode("ascii"))
-                    if len(data) > 128:
+                            event = line.decode("ascii")
+                            # The guest only needs the latest position of a drag.
+                            if events and event.startswith("move ") and events[-1].startswith("move "):
+                                events[-1] = event
+                            else:
+                                events.append(event)
+                    if len(data) > 128 or len(events) > 256:
                         return
+                # Keep input ordered while the guest is still reading the last event.
+                if events and publish_event(share, events[0]) != 409:
+                    events.popleft()
                 if pending and memory[0] == READY:
                     client.sendall(b"F")
                     with memoryview(memory)[HEADER:] as pixels:
@@ -71,6 +86,13 @@ def start(share, halt, framebuffer, persistent):
                     pending = False
 
     class Server(socketserver.TCPServer):
+        cancel_owed = False
+
+        def service_actions(self):
+            # Runs between connections. Retry until the guest has room for it.
+            if self.cancel_owed and publish_event(share, "cancel") != 409:
+                self.cancel_owed = False
+
         def shutdown(self):
             stopping.set()
             super().shutdown()

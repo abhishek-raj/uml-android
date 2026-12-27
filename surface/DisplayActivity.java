@@ -36,8 +36,7 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
     private boolean live;
     private boolean stopping;
     private int retries;
-    private int startX, startY;
-    private long startTime;
+    private int pointer = -1;
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
@@ -141,20 +140,29 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private boolean touch(View v, MotionEvent event) {
-        if (!live) return false;
-        int x = Math.max(0, Math.min(WIDTH - 1, (int)(event.getX()*WIDTH/v.getWidth())));
-        int y = Math.max(0, Math.min(HEIGHT - 1, (int)(event.getY()*HEIGHT/v.getHeight())));
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            startX = x;
-            startY = y;
-            startTime = event.getEventTime();
-        } else if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-            long duration = Math.min(1500, Math.max(100, event.getEventTime()-startTime));
-            if (duration < 450 && Math.hypot(x-startX, y-startY) < 10)
-                send("tap " + x + " " + y);
-            else
-                send("swipe " + startX + " " + startY + " " + x + " " + y + " " + duration);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (!live) return false;
+            pointer = event.getPointerId(0);
         }
+        int index = event.findPointerIndex(pointer);
+        if (index < 0) return true;
+        String kind;
+        if (action == MotionEvent.ACTION_DOWN) kind = "down";
+        else if (action == MotionEvent.ACTION_MOVE) kind = "move";
+        else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+                && event.getActionIndex() == index) kind = "up";
+        else if (action == MotionEvent.ACTION_CANCEL) kind = "cancel";
+        else return true;
+        if (kind.equals("up") || kind.equals("cancel")) pointer = -1;
+        if (kind.equals("cancel")) {
+            send(kind);
+            return true;
+        }
+        int x = Math.max(0, Math.min(WIDTH - 1, (int)(event.getX(index)*WIDTH/v.getWidth())));
+        int y = Math.max(0, Math.min(HEIGHT - 1, (int)(event.getY(index)*HEIGHT/v.getHeight())));
+        long time = event.getEventTime() - event.getDownTime();
+        send(kind + " " + x + " " + y + " " + time);
         return true;
     }
 

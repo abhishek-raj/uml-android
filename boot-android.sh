@@ -171,6 +171,7 @@ fast_cpus() {
     if (( ${#fast[@]} >= 4 )); then (IFS=,; echo "${fast[*]}"); fi
 }
 pin=()
+keep=()
 host_cpus=${UML_HOST_CPUS:-}
 if [[ -z $host_cpus ]]; then
     host_cpus=$(fast_cpus)
@@ -179,10 +180,11 @@ if [[ -z $host_cpus ]]; then
 fi
 if [[ -n $host_cpus && $host_cpus != all ]]; then
     pin=(taskset -c "$host_cpus")
+    keep=("--cpus=$host_cpus")
     echo "Host CPUs: $host_cpus"
 fi
 ulimit -c 0
-python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" -- \
+python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" "${keep[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
     "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \

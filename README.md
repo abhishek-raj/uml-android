@@ -90,7 +90,7 @@ reformat a damaged image. Keep enough free phone storage for disk growth.
 ## Native Android screen
 
 UML Display is a small companion APK, not a standalone VM. Termux boots the
-guest. The app shows its screen without a browser and forwards taps, swipes,
+guest. The app shows its screen without a browser and forwards live touches,
 long presses and the navigation buttons only to the guest. The screen stays
 awake while the connected app is visible.
 
@@ -221,6 +221,8 @@ UML runs on every host core except the slowest cluster when at least four
 faster cores remain. In rotated launches within the same boot on the
 development phone, this was faster and used less CPU than all cores. Set
 `UML_HOST_CPUS` to a list such as `4-9`, or `all` to let Android choose.
+Android clears this choice whenever switching apps moves Termux to another
+CPU group, so the monitor restores it within about a second.
 Using only two cores was slower.
 
 Bluetooth is off by default: ReDroid only has a simulated controller, and
