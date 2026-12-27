@@ -35,7 +35,8 @@ if [[ ! -f .patched ]]; then
         tar -xz --strip-components=1 -C haven
     if [[ ${1:-} == --check-patches ]]; then
         for path in arch/um/os-Linux/skas/process.c arch/um/os-Linux/main.c arch/um/drivers/vector_kern.c \
-                    arch/arm64/um/Kconfig arch/um/drivers/Makefile arch/um/os-Linux/mem.c; do
+                    arch/arm64/um/Kconfig arch/um/drivers/Makefile arch/um/os-Linux/mem.c \
+                    arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -55,6 +56,10 @@ fi
 if [[ ! -f .display-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-display.patch"
     touch .display-patched
+fi
+if [[ ! -f .cache-fault-patched ]]; then
+    patch --batch --forward -d linux -p1 < "$base/android/uml-cache-fault.patch"
+    touch .cache-fault-patched
 fi
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
 if [[ ${1:-} == --check-patches ]]; then

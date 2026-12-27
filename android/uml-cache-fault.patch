@@ -1,0 +1,29 @@
+--- a/arch/arm64/um/shared/sysdep/faultinfo.h
++++ b/arch/arm64/um/shared/sysdep/faultinfo.h
+@@ -23,6 +23,7 @@
+ #define UM_ESR_EC_DABT_LOW	0x24
+ #define UM_ESR_EC_DABT_CUR	0x25
+ #define UM_ESR_WNR		(1UL << 6)
++#define UM_ESR_CM		(1UL << 8)
+ 
+ struct faultinfo {
+ 	int is_write;
+--- a/arch/arm64/um/shared/sysdep/mcontext.h
++++ b/arch/arm64/um/shared/sysdep/mcontext.h
+@@ -64,6 +64,8 @@
+ /*
+  * arm64 puts the faulting address directly in mcontext_t, so unlike x86 there
+  * is nothing to dig out of a gregs[] array. The write flag comes from ESR.WnR.
++ * Cache maintenance also sets WnR but needs no write permission, so ESR.CM
++ * excludes it, as is_write_abort() does in arch/arm64/mm/fault.c.
+  */
+ #define GET_FAULTINFO_FROM_MC(fi, mc)					\
+ 	do {								\
+@@ -72,6 +74,7 @@
+ 		(fi).addr = (unsigned long)(mc)->fault_address;		\
+ 		(fi).esr = (unsigned int)__esr;				\
+ 		(fi).is_write = !!(__esr & UM_ESR_WNR) &&		\
++			!(__esr & UM_ESR_CM) &&				\
+ 			(UM_ESR_EC(__esr) == UM_ESR_EC_DABT_LOW ||	\
+ 			 UM_ESR_EC(__esr) == UM_ESR_EC_DABT_CUR);	\
+ 	} while (0)

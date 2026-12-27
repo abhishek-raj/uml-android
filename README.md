@@ -208,9 +208,14 @@ to prepare the image without starting the guest.
 
 The default is two virtual CPUs, 1 GiB guest RAM and software rendering
 at 480x800. The kernel supports up to four CPUs (`UML_CPUS=4`); UML's
-ptrace fallback uses one. ART JIT is disabled in the guest because Zygote
-faulted during JIT cache maintenance. The kernel patch enables Linux's
-generic top-down mmap randomization and the sysctls Android init expects.
+ptrace fallback uses one. ART JIT needs `android/uml-cache-fault.patch`:
+without it, UML treats cache maintenance on read/execute code as a write
+and kills Zygote. `bash probe.sh --jit` checks this. Rebuild older kernels
+before booting. The guest also selects the 64-bit `dex2oat`, because this
+image lacks the 32-bit one Android uses by default. The first boot of a
+fresh `/data` can take longer while Android compiles system components.
+`android/uml-mmap.patch` enables Linux's generic top-down
+mmap randomization and the sysctls Android init expects.
 
 The test waits up to `BOOT_TIMEOUT` seconds (default 480). The success
 marker in `build/android/boot.log` is `uml-android: sys.boot_completed=1`.
@@ -237,6 +242,8 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --shm`: boots the small guest with anonymous RAM, checks
   that partial writes and premature overwrites fail, and verifies every byte
   of the shared frame in the host without starting Android.
+- `bash probe.sh --jit`: writes code as ART's JIT does, flushes and runs it
+  through a read/execute mapping, and checks that real writes still fault.
 - `bash probe.sh --bench`: compare integer arithmetic and raw `getpid` calls
   in the same executable natively and under UML. CPU clock changes affect
   timings. These are not Android app performance measurements.

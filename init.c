@@ -1,15 +1,19 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/android/binder.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -80,6 +84,32 @@ static int probe_display(void) {
     return failed;
 }
 
+/* Like ART: write through one mapping, flush and run through a read/execute one. */
+static void jit_child(int write_to_code) {
+    static const uint32_t code[] = {0x52800540, 0xd65f03c0}; /* mov w0, #42; ret */
+    int fd = syscall(SYS_memfd_create, "jit", 0);
+    if (fd < 0 || ftruncate(fd, 4096)) _exit(1);
+    char *rw = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *rx = mmap(NULL, 4096, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+    if (rw == MAP_FAILED || rx == MAP_FAILED) _exit(2);
+    memcpy(rw, code, sizeof(code));
+    if (write_to_code) *(volatile char *)rx = 0;
+    __builtin___clear_cache(rx, rx + sizeof(code));
+    _exit(((int (*)(void))rx)() == 42 ? 0 : 3);
+}
+
+static int probe_jit(void) {
+    int status[2];
+    for (int i = 0; i < 2; ++i) {
+        pid_t pid = fork();
+        if (pid < 0) return 1;
+        if (!pid) jit_child(i);
+        if (waitpid(pid, &status[i], 0) != pid) return 1;
+    }
+    printf("probe: JIT flush status=%#x, code write status=%#x\n", status[0], status[1]);
+    return status[0] != 0 || !WIFSIGNALED(status[1]) || WTERMSIG(status[1]) != SIGSEGV;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
@@ -100,6 +130,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/hwbinder");
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--jit"))
+            printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--shm"))
             printf("probe: display %s\n", probe_display() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bench")) {
