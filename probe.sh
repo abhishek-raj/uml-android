@@ -51,6 +51,7 @@ if [[ ${1:-} == --disk ]]; then
     disk=("ubd0=$image")
 fi
 "${launcher[@]}" timeout -k 3 45 "$UML_DIR/libvmlinux.so" mem=128M "uml_dir=$work/run" \
+    "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-1}" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
     "initrd=$work/init.cpio" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log

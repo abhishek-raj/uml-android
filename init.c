@@ -38,6 +38,64 @@ static void benchmark(void) {
     }
 }
 
+static void report(const char *name, long long start, int count) {
+    printf("bench: %s_ns=%lld\n", name, (now_ns() - start) / count);
+}
+
+/* Cost of each kind of guest-to-kernel trip. */
+static void benchmark_traps(void) {
+    enum { PAGES = 4096, SWITCHES = 4000, FORKS = 100 };
+    size_t size = PAGES * 4096UL;
+    for (int round = 0; round < 3; ++round) {
+        char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return;
+        long long start = now_ns();
+        for (size_t i = 0; i < size; i += 4096) p[i] = 1;
+        report("anon_fault", start, PAGES);
+        munmap(p, size);
+
+        int fd = syscall(SYS_memfd_create, "bench", 0);
+        if (fd < 0 || ftruncate(fd, size)) return;
+        volatile char *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (m == MAP_FAILED) return;
+        for (size_t i = 0; i < size; i += 4096) m[i] = 1;
+        munmap((void *)m, size);
+        m = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+        if (m == MAP_FAILED) return;
+        start = now_ns();
+        for (size_t i = 0; i < size; i += 4096) (void)m[i];
+        report("cached_file_read_per_page", start, PAGES);
+        munmap((void *)m, size);
+        close(fd);
+
+        int ping[2], pong[2];
+        char byte = 0;
+        if (pipe(ping) || pipe(pong)) return;
+        pid_t pid = fork();
+        if (pid < 0) return;
+        if (!pid) {
+            for (int i = 0; i < SWITCHES; ++i)
+                if (read(ping[0], &byte, 1) != 1 || write(pong[1], &byte, 1) != 1) _exit(1);
+            _exit(0);
+        }
+        start = now_ns();
+        for (int i = 0; i < SWITCHES; ++i)
+            if (write(ping[1], &byte, 1) != 1 || read(pong[0], &byte, 1) != 1) return;
+        report("pipe_round_trip", start, SWITCHES);
+        waitpid(pid, NULL, 0);
+        close(ping[0]); close(ping[1]); close(pong[0]); close(pong[1]);
+
+        start = now_ns();
+        for (int i = 0; i < FORKS; ++i) {
+            pid = fork();
+            if (pid < 0) return;
+            if (!pid) _exit(0);
+            waitpid(pid, NULL, 0);
+        }
+        report("fork_exit", start, FORKS);
+    }
+}
+
 static int probe(const char *path) {
     struct binder_version v = {0};
     int fd = open(path, O_RDWR | O_CLOEXEC);
@@ -113,6 +171,7 @@ static int probe_jit(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
+        benchmark_traps();
         return 0;
     }
     if (getpid() != 1) return 1;
@@ -140,6 +199,7 @@ int main(int argc, char **argv) {
                 printf("bench: guest total=%lu free=%lu KiB\n",
                        s.totalram * s.mem_unit / 1024, s.freeram * s.mem_unit / 1024);
             benchmark();
+            benchmark_traps();
         }
         if (argc >= 2 && !strcmp(argv[1], "--disk")) {
             if (probe_disk())

@@ -156,9 +156,34 @@ if (( mirror )); then
         raw) touch "$overlay/share/raw" ;;
     esac
 fi
+# UML hands work between processes constantly, so waking slow cores is costly.
+# Skip the slowest cluster, unless that leaves too few cores for two vCPUs.
+fast_cpus() {
+    local cpu freq slowest='' list=() fast=()
+    for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+        freq=$(cat "$cpu/cpufreq/cpuinfo_max_freq" 2>/dev/null) || return 0
+        list+=("${cpu##*cpu}:$freq")
+        if [[ -z $slowest ]] || (( freq < slowest )); then slowest=$freq; fi
+    done
+    for cpu in "${list[@]}"; do
+        if (( ${cpu#*:} > slowest )); then fast+=("${cpu%:*}"); fi
+    done
+    if (( ${#fast[@]} >= 4 )); then (IFS=,; echo "${fast[*]}"); fi
+}
+pin=()
+host_cpus=${UML_HOST_CPUS:-}
+if [[ -z $host_cpus ]]; then
+    host_cpus=$(fast_cpus)
+    # Android may restrict a background Termux to the slow cores.
+    if [[ -n $host_cpus ]] && ! taskset -c "$host_cpus" true 2>/dev/null; then host_cpus=; fi
+fi
+if [[ -n $host_cpus && $host_cpus != all ]]; then
+    pin=(taskset -c "$host_cpus")
+    echo "Host CPUs: $host_cpus"
+fi
 ulimit -c 0
 python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" -- \
-    "$kernel/libvmlinux.so" "${disk[@]}" \
+    "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
     "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \
     "stub_exe=$kernel/libuml-stub.so" "ubd0=$overlay/disk.cow,$work/root.img" \

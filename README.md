@@ -217,6 +217,12 @@ fresh `/data` can take longer while Android compiles system components.
 `android/uml-mmap.patch` enables Linux's generic top-down
 mmap randomization and the sysctls Android init expects.
 
+UML runs on every host core except the slowest cluster when at least four
+faster cores remain. In rotated launches within the same boot on the
+development phone, this was faster and used less CPU than all cores. Set
+`UML_HOST_CPUS` to a list such as `4-9`, or `all` to let Android choose.
+Using only two cores was slower.
+
 Bluetooth is off by default: ReDroid only has a simulated controller, and
 its Bluetooth app crash-loops here. Set `UML_BLUETOOTH=1` to enable it.
 Neither setting can reach the phone's Bluetooth hardware.
@@ -248,7 +254,8 @@ path containing another matching kernel and stub to test those instead.
   of the shared frame in the host without starting Android.
 - `bash probe.sh --jit`: writes code as ART's JIT does, flushes and runs it
   through a read/execute mapping, and checks that real writes still fault.
-- `bash probe.sh --bench`: compare integer arithmetic and raw `getpid` calls
+- `bash probe.sh --bench`: compare integer arithmetic, raw `getpid` calls,
+  page faults, pipe round trips and process creation
   in the same executable natively and under UML. CPU clock changes affect
   timings. These are not Android app performance measurements.
 
