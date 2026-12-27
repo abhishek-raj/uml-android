@@ -1,0 +1,28 @@
+on early-init
+    write /dev/kmsg "uml-android: early-init"
+    # ART's JIT code cache flush faults under ARM64 UML.
+    setprop dalvik.vm.usejit false
+    setprop dalvik.vm.usejitprofiles false
+
+on post-fs-data
+    write /dev/kmsg "uml-android: post-fs-data"
+    mount fusectl none /sys/fs/fuse/connections
+    start uml-logcat
+
+service uml-logcat /system/bin/logcat -b main -b system -b crash -v brief -f /dev/kmsg AndroidRuntime:V Zygote:V DEBUG:V ActivityManager:I vold:I *:E
+    disabled
+    oneshot
+    user root
+    group root log readproc
+
+on boot
+    write /dev/kmsg "uml-android: boot"
+
+on property:init.svc.surfaceflinger=running
+    write /dev/kmsg "uml-android: surfaceflinger running"
+
+on property:init.svc.zygote=running
+    write /dev/kmsg "uml-android: zygote running"
+
+on property:sys.boot_completed=1
+    write /dev/kmsg "uml-android: sys.boot_completed=1"

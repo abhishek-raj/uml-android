@@ -34,7 +34,7 @@ if [[ ! -f .patched ]]; then
     curl -fsSL "https://codeload.github.com/abhishek-raj/uml-transport/tar.gz/$transport" |
         tar -xz --strip-components=1 -C haven
     if [[ ${1:-} == --check-patches ]]; then
-        for path in arch/um/os-Linux/skas/process.c arch/um/os-Linux/main.c arch/um/drivers/vector_kern.c; do
+        for path in arch/um/os-Linux/skas/process.c arch/um/os-Linux/main.c arch/um/drivers/vector_kern.c arch/arm64/um/Kconfig; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -46,6 +46,10 @@ if [[ ! -f .patched ]]; then
         patch --batch --forward -d linux -p1 < "haven/$name.patch"
     done
     touch .patched
+fi
+if [[ ! -f .mmap-patched ]]; then
+    patch --batch --forward -d linux -p1 < "$base/android/uml-mmap.patch"
+    touch .mmap-patched
 fi
 if [[ ${1:-} == --check-patches ]]; then
     exit 0
@@ -59,7 +63,7 @@ if $native; then
         CC="$work/target-clang" HOSTCC=clang HOSTCXX=clang++
         HOSTCFLAGS="--target=aarch64-linux-android34 -I$base/host-include"
         -j"${JOBS:-3}")
-    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" ]]; then
+    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" ]]; then
         "${kbuild[@]}" defconfig
         bash "$TREE/scripts/config" --file "$O/.config" -e STATIC_LINK -e UML_NET_VECTOR \
             -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE
@@ -84,3 +88,4 @@ while IFS= read -r setting; do
 done < "$base/binder.config"
 install -Dm755 "$ART/linux-bionic" "$base/build/binder/libvmlinux.so"
 install -Dm755 "$ART/stub_exe_bionic" "$base/build/binder/libuml-stub.so"
+install -m644 "$O/.config" "$base/build/binder/kernel.config"
