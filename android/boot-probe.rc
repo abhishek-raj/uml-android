@@ -2,6 +2,10 @@ on early-init
     write /dev/kmsg "uml-android: early-init"
     # This 64-bit-only image has no dex2oat32, which installd uses by default.
     setprop dalvik.vm.dex2oat64.enabled true
+    # These look for kernel hangs by scanning every process, which is slow under
+    # UML, and restart the guest if they think they found one.
+    setprop ro.llk.enable 0
+    setprop ro.khungtask.enable 0
 
 on early-init && property:ro.boot.uml_persistent=1
     # Android init disables SysRq. Permit only sync (16) and remount-ro (32)
