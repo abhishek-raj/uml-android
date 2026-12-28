@@ -43,8 +43,8 @@ final class Guest {
         return instance;
     }
 
-    final Image image;
-    final Settings settings;
+    private final Image android12, android16;
+    private volatile Image image;
     private final Context context;
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final Object inputLock = new Object();
@@ -62,8 +62,27 @@ final class Guest {
 
     private Guest(Context context) {
         this.context = context;
-        image = new Image(context);
-        settings = new Settings(context);
+        android12 = new Image(context, Image.Release.ANDROID_12);
+        android16 = new Image(context, Image.Release.ANDROID_16);
+        image = context.getSharedPreferences("guest", Context.MODE_PRIVATE)
+                .getInt("selected", 12) == 16 ? android16 : android12;
+    }
+
+    Image selected() {
+        return image;
+    }
+
+    Image forRelease(Image.Release release) {
+        return release == Image.Release.ANDROID_16 ? android16 : android12;
+    }
+
+    synchronized void select(Image.Release release) {
+        if (state != State.STOPPED || worker != null) return;
+        image = forRelease(release);
+        context.getSharedPreferences("guest", Context.MODE_PRIVATE)
+                .edit().putInt("selected", release.number).apply();
+        error = "";
+        set(State.STOPPED, "");
     }
 
     State state() {
@@ -102,7 +121,8 @@ final class Guest {
     }
 
     /** Runs the guest on its own thread. Returns false if something else is in progress. */
-    boolean start(Runnable finished) {
+    synchronized boolean start(int release, Runnable finished) {
+        if (release != image.release.number) return false;
         return begin(() -> {
             image.dir.mkdirs();
             image.prepare((step, percent) -> set(State.PREPARING, step + " " + percent + "%"));
@@ -111,7 +131,8 @@ final class Guest {
     }
 
     /** Deletes the guest's data, and optionally its system, while nothing can start it. */
-    boolean erase(boolean system) {
+    synchronized boolean erase(Image target, boolean system) {
+        if (target != image) return false;
         return begin(() -> {
             if (system) image.remove();
             else image.reset();
@@ -143,6 +164,7 @@ final class Guest {
     }
 
     private void run() throws IOException, ErrnoException {
+        Settings settings = image.settings;
         set(State.BOOTING, "Starting the kernel");
         long started = SystemClock.elapsedRealtime();
         File share = new File(image.dir, "share");
@@ -177,7 +199,7 @@ final class Guest {
             for (int i = 0; i < dns.size(); i++)
                 init.add("androidboot.redroid_net_dns" + (i + 1) + "=" + dns.get(i));
             int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
-            Log.i(TAG, "Using " + memory + " MB and " + settings.cores() + " cores");
+            Log.i(TAG, image.release + ": using " + memory + " MB and " + settings.cores() + " cores");
             Uml guest = new Uml(context, image.dir, Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
                     "mutex.turnstile_spin=" + (settings.sleepOnContention() ? 0 : 1),
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
@@ -191,8 +213,10 @@ final class Guest {
             synchronized (inputLock) {
                 inputFd = input[0];
             }
-            uml = guest;
-            if (stopRequested) new Thread(() -> shutdown(guest), "uml-stop").start();
+            synchronized (this) {
+                uml = guest;
+                if (stopRequested) new Thread(() -> shutdown(guest), "uml-stop").start();
+            }
             int helper = passt;
             Thread watch = new Thread(() -> {
                 // The guest's network driver spins on a closed socket, so don't run on without passt.
@@ -346,11 +370,9 @@ final class Guest {
         }
     }
 
-    void stop() {
-        synchronized (this) {
-            if (stopRequested || state == State.STOPPED) return;
-            stopRequested = true;
-        }
+    synchronized void stop() {
+        if (stopRequested || state == State.STOPPED) return;
+        stopRequested = true;
         Uml guest = uml;
         if (guest == null) {
             image.cancel(); // run() checks stopRequested once the guest exists.
@@ -365,11 +387,12 @@ final class Guest {
     }
 
     private void shutdown(Uml guest) {
+        String socket;
         synchronized (this) {
             if (uml != guest) return;
+            socket = image.dir + "/run/android/mconsole";
             set(State.STOPPING, "Saving data");
         }
-        String socket = image.dir + "/run/android/mconsole";
         try {
             // The console appears shortly after the kernel starts.
             for (int i = 0; uml == guest; i++) try {
@@ -379,7 +402,7 @@ final class Guest {
                 if (i == 40) throw e;
                 Thread.sleep(250);
             }
-            if (mounted) {
+            if (uml == guest && mounted) {
                 // ReDroid ignores Android's own power-off request. Drain writes and
                 // confirm that /data is read-only before halting.
                 Native.mconsole(socket, "sysrq s");
@@ -393,7 +416,9 @@ final class Guest {
             }
             if (uml == guest) Native.mconsole(socket, "halt");
         } catch (IOException | InterruptedException e) {
-            error = e.getMessage();
+            synchronized (this) {
+                if (uml == guest) error = e.getMessage();
+            }
         }
         for (int i = 0; i < 60 && uml == guest; i++) SystemClock.sleep(250);
         if (uml == guest) guest.kill();

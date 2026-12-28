@@ -106,11 +106,16 @@ run. Build the kernel and passt first. It needs the tools listed above plus
 `aapt2`, `d8`, `apksigner`, a JDK, `zip` and the `android-36` platform JAR.
 
 - **Check this phone** boots a tiny guest inside the app for a few seconds.
-- **Set up Android** downloads the pinned ReDroid layer (about 580 MB) from
-  Docker Hub, checks its hash and unpacks it. This needs about 2.8 GB free. To
-  work offline, put the layer at
-  `/sdcard/Android/data/dev.rajab.umlapp/files/layer.tar.gz` with adb, creating
-  the folder if needed. Delete it afterwards to free the space.
+- **Version** selects Android 12 (default) or experimental Android 16 while
+  stopped. Switching does not download anything. Each version retains its own
+  system, `/data`, RAM and CPU settings. Existing Android 12 installs keep their
+  original files and preferences.
+- **Set up** downloads the selected ReDroid layer from Docker Hub, checks its
+  hash and unpacks it. Android 12 needs 2,800 MiB free (578 MiB download);
+  Android 16 needs 3,200 MiB free (700 MiB download) and defaults to 1.5 GiB RAM.
+  For offline setup, place `layer.tar.gz` (12) or `layer-16.tar.gz` (16) in
+  `/sdcard/Android/data/dev.rajab.umlapp/files/` with adb. The external copy
+  is not removed after import.
 - **Start** runs Android as a foreground service, so it continues while the app
   is minimized. **Stop** saves `/data` before halting.
 - **Memory** is the most RAM the guest can use. **Automatic** picks 1 to 3 GB at
@@ -125,21 +130,22 @@ run. Build the kernel and passt first. It needs the tools listed above plus
   one guest process contend for its UML userspace lock. This may save CPU time
   but can cost frames while scrolling. It does not suspend the guest, change
   other mutexes, or affect the separate `seccomp_spin` setting.
-- **Graphics** switches between **Fast** and **Compatible**, the older and slower
-  screen path, for the next start. Use it if the screen looks wrong.
+- **Graphics** switches Android 12 between **Fast** and **Compatible**, the
+  older and slower screen path. Android 16 requires **Fast**.
 - Both graphics modes send touches and keys through a shared queue. A socket
   wakes the guest; it skips superseded drag positions without writing event files.
-- **Reset** erases the guest's data. **Remove** also deletes its system.
+- **Reset** erases only the selected guest's data. **Remove** also deletes
+  its system. Stop the guest before changing versions.
 
 The app keeps its own copy of everything in private storage and does not share
-data with guests started from Termux. Uninstalling it deletes the guest. Run
+data with guests started from Termux. Uninstalling it deletes both guests. Run
 one Android guest at a time: each can use 1 GiB of RAM or more.
 
 Android normally kills apps' child processes beyond 32 in total, and this guest
 uses about 75. Turn on **Disable child process restrictions** in Developer
 options. Turning Developer options off undoes that.
 
-For tests, adb can control it without the screen. The first start also runs
+For tests, adb can control the last selected version without the screen. The first start also runs
 setup, including the download, without asking:
 
 ```sh
@@ -299,8 +305,8 @@ bash boot-android.sh --android16 --surface    # UML Display companion
 This uses the pinned ReDroid 16 64-only
 ARM64 layer (700 MiB) and a separate sparse 4 GiB disk in `build/android-16/`
 (about 1.6 GiB allocated after unpacking). Allow extra space for the temporary
-overlay. It never attaches Android 12's data. Changes are discarded at shutdown.
-The standalone UML Android app still runs Android 12.
+overlay. Termux never attaches Android 12's data to Android 16. Termux's
+Android 16 changes are discarded at shutdown; the standalone app keeps them.
 
 The test waits for SDK 36 to finish booting, checks netd, its pinned allowlist
 filter and SurfaceFlinger, and checks the Ethernet address when networking is

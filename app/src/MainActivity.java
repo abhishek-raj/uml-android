@@ -21,16 +21,17 @@ public final class MainActivity extends Activity {
     private Guest guest;
     private Settings settings;
     private TextView status, warning, output;
-    private Button main, stop, memory, cores, waiting, graphics, reset, check;
+    private Button version, main, stop, memory, cores, waiting, graphics, reset, check;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
     static String describe(Guest guest) {
+        String name = guest.selected().release.toString();
         switch (guest.state()) {
-            case PREPARING: return guest.detail().isEmpty() ? "Getting ready" : guest.detail();
-            case BOOTING: return "Android is starting";
-            case RUNNING: return "Android is running";
-            case STOPPING: return "Android is saving and stopping";
-            default: return "Android is stopped";
+            case PREPARING: return name + ": " + (guest.detail().isEmpty() ? "Getting ready" : guest.detail());
+            case BOOTING: return name + " is starting";
+            case RUNNING: return name + " is running";
+            case STOPPING: return name + " is saving and stopping";
+            default: return name + " is stopped";
         }
     }
 
@@ -56,7 +57,6 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         guest = Guest.get(this);
-        settings = guest.settings;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(15, 20, 26));
@@ -68,6 +68,7 @@ public final class MainActivity extends Activity {
         });
         status = text(root, 20, Color.rgb(144, 227, 207));
         warning = text(root, 14, Color.rgb(255, 200, 120));
+        version = button(root, "", v -> chooseVersion());
         main = button(root, "", v -> primary());
         stop = button(root, "Stop Android", v -> guest.stop());
         memory = button(root, "", v -> chooseMemory());
@@ -100,14 +101,19 @@ public final class MainActivity extends Activity {
     }
 
     private void refresh() {
+        Image image = guest.selected();
+        settings = image.settings;
+        String name = image.release.toString();
         Guest.State state = guest.state();
         boolean stopped = state == Guest.State.STOPPED;
         status.setText(describe(guest));
         String text = !guest.error().isEmpty() ? guest.error() : childLimit();
         warning.setText(text);
         warning.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
-        main.setText(!stopped ? "Open Android's screen"
-                : guest.image.installed() ? "Start Android" : "Set up Android…");
+        version.setText("Version: " + name);
+        version.setVisibility(stopped ? View.VISIBLE : View.GONE);
+        main.setText(!stopped ? "Open " + name + " screen"
+                : image.installed() ? "Start " + name : "Set up " + name + "…");
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setEnabled(state != Guest.State.STOPPING);
@@ -116,9 +122,11 @@ public final class MainActivity extends Activity {
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
         waiting.setVisibility(stopped && settings.cores() > 1 ? View.VISIBLE : View.GONE);
         graphics.setText(settings.compatible() ? "Graphics: Compatible" : "Graphics: Fast");
+        graphics.setEnabled(image.release == Image.Release.ANDROID_12);
         for (Button option : new Button[]{memory, cores, graphics})
             option.setVisibility(stopped ? View.VISIBLE : View.GONE);
-        reset.setVisibility(stopped && guest.image.installed() ? View.VISIBLE : View.GONE);
+        reset.setText("Reset " + name + "…");
+        reset.setVisibility(stopped && image.installed() ? View.VISIBLE : View.GONE);
         check.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
 
@@ -137,20 +145,39 @@ public final class MainActivity extends Activity {
     }
 
     private void primary() {
+        Image image = guest.selected();
         if (guest.state() != Guest.State.STOPPED) {
             startActivity(new Intent(this, ScreenActivity.class));
-        } else if (guest.image.installed()) {
-            GuestService.start(this);
+        } else if (image.installed()) {
+            GuestService.start(this, image);
         } else {
+            Image.Release release = image.release;
+            boolean offline = image.supplied() != null;
+            String source = offline ? "Imports " + release.archive + " from the app's external folder."
+                    : "Downloads ReDroid from Docker Hub (about " + release.downloadMb
+                            + " MiB). Mobile data charges may apply.";
             new AlertDialog.Builder(this)
-                    .setTitle("Set up Android")
-                    .setMessage("This downloads Android 12 (ReDroid, about " + Image.DOWNLOAD_MB
-                            + " MB) from Docker Hub and needs about 2.8 GB of free storage. "
-                            + "Mobile data charges may apply.")
+                    .setTitle("Set up " + release)
+                    .setMessage(source + " A fresh setup needs about " + release.neededMb
+                            + " MiB free. Each Android version has its own apps and files."
+                            + (release == Image.Release.ANDROID_16
+                            ? " Android 16 is experimental. The first boot can take several minutes." : ""))
                     .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Download", (d, which) -> GuestService.start(this))
+                    .setPositiveButton(offline ? "Import" : "Download",
+                            (d, which) -> GuestService.start(this, image))
                     .show();
         }
+    }
+
+    private void chooseVersion() {
+        Image.Release[] releases = Image.Release.values();
+        String[] names = new String[releases.length];
+        for (int i = 0; i < names.length; i++) {
+            Image.Release release = releases[i];
+            names[i] = release + (release == Image.Release.ANDROID_16 ? " (experimental)" : "")
+                    + (guest.forRelease(release).installed() ? " - installed" : " - not installed");
+        }
+        choose("Android version", names, guest.selected().release.ordinal(), i -> guest.select(releases[i]));
     }
 
     private void choose(String title, String[] names, int selected, IntConsumer save) {
@@ -204,18 +231,19 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmReset() {
+        Image image = guest.selected();
         new AlertDialog.Builder(this)
-                .setTitle("Reset Android")
-                .setMessage("Reset deletes every app, account and file inside this Android. "
-                        + "Remove also deletes the downloaded system. Your phone is not affected.")
+                .setTitle("Reset " + image.release)
+                .setMessage("Reset deletes every app, account and file inside " + image.release + ". "
+                        + "Remove also deletes its system. The other version and your phone are not affected.")
                 .setNeutralButton("Cancel", null)
-                .setNegativeButton("Remove", (d, which) -> change(true))
-                .setPositiveButton("Reset", (d, which) -> change(false))
+                .setNegativeButton("Remove", (d, which) -> change(image, true))
+                .setPositiveButton("Reset", (d, which) -> change(image, false))
                 .show();
     }
 
-    private void change(boolean remove) {
-        if (guest.erase(remove)) log(remove ? "Removing Android." : "Resetting Android.");
+    private void change(Image image, boolean remove) {
+        if (guest.erase(image, remove)) log((remove ? "Removing " : "Resetting ") + image.release + ".");
     }
 
     private void check() {

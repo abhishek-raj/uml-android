@@ -20,8 +20,9 @@ public final class GuestService extends Service {
     private int latest;
     private final Guest.Listener listener = this::update;
 
-    static void start(Context context) {
-        context.startForegroundService(new Intent(context, GuestService.class));
+    static void start(Context context, Image image) {
+        context.startForegroundService(new Intent(context, GuestService.class)
+                .putExtra("release", image.release.number));
     }
 
     @Override public void onCreate() {
@@ -36,6 +37,8 @@ public final class GuestService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         Guest guest = Guest.get(this);
+        int selected = guest.selected().release.number;
+        int requested = intent == null ? selected : intent.getIntExtra("release", selected);
         latest = id;
         if (Build.VERSION.SDK_INT >= 34)
             startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
@@ -44,7 +47,7 @@ public final class GuestService extends Service {
         if (intent != null && STOP.equals(intent.getAction())) {
             guest.stop();
             if (guest.state() == Guest.State.STOPPED) stopSelf(id);
-        } else if (guest.start(() -> getMainExecutor().execute(this::finished))) {
+        } else if (guest.start(requested, () -> getMainExecutor().execute(this::finished))) {
             if (!awake.isHeld()) awake.acquire();
         } else if (guest.state() == Guest.State.STOPPED) {
             stopSelf(id);

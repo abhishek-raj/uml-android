@@ -10,6 +10,12 @@ rm -rf "$out"/{classes,dex,apk,guest}
 mkdir -p "$out"/{classes,dex,guest,setup} "$out"/apk/{assets/guest,lib/arm64-v8a} "$out"/check/dev
 lib=$out/apk/lib/arm64-v8a
 
+for option in USERFAULTFD BPF_JIT; do
+    grep -qx "CONFIG_${option}=y" build/binder/kernel.config || {
+        echo "Rebuild the UML kernel with bash build-kernel.sh for Android 16 ($option)." >&2
+        exit 1
+    }
+done
 if ! grep -aq 'uml_ready_fd=' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for event-driven display." >&2
     exit 1

@@ -31,23 +31,45 @@ final class Image {
         void update(String step, int percent);
     }
 
-    // redroid/redroid:12.0.0_64only-latest, its only ARM64 layer. See android/fetch.py.
-    private static final String DIGEST =
-            "d84d394d90eb819cc146e8642a7b0d7fb3840fa4f7757c2d101a27fca1473780";
-    static final int DOWNLOAD_MB = 580;
-    private static final long NEEDED = 2800L << 20;
+    // Pinned ARM64 layers from redroid/redroid. Keep Android 12's original paths.
+    enum Release {
+        ANDROID_12(12, "android", "layer.tar.gz", 580, 2800,
+                "d84d394d90eb819cc146e8642a7b0d7fb3840fa4f7757c2d101a27fca1473780"),
+        ANDROID_16(16, "android-16", "layer-16.tar.gz", 700, 3200,
+                "efbc1c6b9440932189927a386ba3fc991f8a6b88bb8f56f1fd9b26ee8d7475b6");
+
+        final int number, downloadMb, neededMb;
+        final String directory, archive, digest;
+
+        Release(int number, String directory, String archive, int downloadMb, int neededMb, String digest) {
+            this.number = number;
+            this.directory = directory;
+            this.archive = archive;
+            this.downloadMb = downloadMb;
+            this.neededMb = neededMb;
+            this.digest = digest;
+        }
+
+        @Override public String toString() {
+            return "Android " + number;
+        }
+    }
     private static final String[] OVERLAY = {"uml-init", "uml-display.sh", "uml-boot-probe.rc",
             "uml-bluetooth.xml", "uml-display.jar", "uml-hwcomposer.so"};
 
     final File dir, root, data;
+    final Release release;
+    final Settings settings;
     private final Context context;
     private final File host, version;
     private volatile Uml installer;
     private volatile boolean cancelled;
 
-    Image(Context context) {
+    Image(Context context, Release release) {
         this.context = context;
-        dir = new File(context.getFilesDir(), "android");
+        this.release = release;
+        settings = new Settings(context, release);
+        dir = new File(context.getFilesDir(), release.directory);
         root = new File(dir, "root.img");
         data = new File(dir, "data.img");
         host = new File(dir, "host");
@@ -64,9 +86,11 @@ final class Image {
         if (!installed()) {
             File layer = new File(host, "layer.tar.gz"), part = new File(dir, "root.img.part");
             Files.deleteIfExists(part.toPath());
-            long needed = NEEDED - layer.length() - new File(host, "layer.part").length();
-            if (new StatFs(dir.getPath()).getAvailableBytes() < needed)
-                throw new IOException("Setup needs about " + (needed >> 20) + " MB of free storage.");
+            long needed = ((long) release.neededMb << 20) - layer.length() - new File(host, "layer.part").length();
+            long available = new StatFs(dir.getPath()).getAvailableBytes();
+            if (available < needed)
+                throw new IOException("Free at least " + (((needed - available) >> 20) + 1)
+                        + " MiB more storage before setting up " + release + ".");
             if (!layer.exists()) fetch(layer, progress);
             blank(part);
             setup(part, progress);
@@ -103,7 +127,8 @@ final class Image {
 
     void remove() throws IOException {
         for (File file : new File[]{root, data, version, new File(host, "layer.tar.gz"),
-                new File(host, "layer.part")})
+                new File(host, "layer.part"), new File(dir, "root.img.part"),
+                new File(dir, "data.img.part"), new File(dir, "system.cow")})
             Files.deleteIfExists(file.toPath());
     }
 
@@ -170,18 +195,24 @@ final class Image {
             throw new IOException("Setup " + (result[0].isEmpty() ? "failed to start" : result[0]));
     }
 
-    /** Uses a copy placed in the app's external folder, or downloads one. */
+    File supplied() {
+        File external = context.getExternalFilesDir(null);
+        File file = external == null ? null : new File(external, release.archive);
+        return file != null && file.isFile() ? file : null;
+    }
+
+    /** Uses a version-specific copy placed in the app's external folder, or downloads one. */
     private void fetch(File layer, Progress progress) throws IOException {
         File part = new File(host, "layer.part");
-        File supplied = new File(context.getExternalFilesDir(null), "layer.tar.gz");
-        if (supplied.exists()) {
+        File supplied = supplied();
+        if (supplied != null) {
             progress.update("Importing Android", 0);
             Files.copy(supplied.toPath(), part.toPath(), StandardCopyOption.REPLACE_EXISTING);
         } else {
             download(part, progress);
         }
         progress.update("Checking the image", 0);
-        if (!sha256(part).equals(DIGEST)) {
+        if (!sha256(part).equals(release.digest)) {
             Files.deleteIfExists(part.toPath());
             throw new IOException("The Android image is damaged. Try again.");
         }
@@ -208,18 +239,19 @@ final class Image {
             auth.disconnect();
         }
         HttpURLConnection blob = open("https://registry-1.docker.io/v2/redroid/redroid/blobs/sha256:"
-                + DIGEST);
+                + release.digest);
         // The registry redirects to storage that must not receive the token.
         blob.setInstanceFollowRedirects(false);
         blob.setRequestProperty("Authorization", "Bearer " + token);
+        long have = part.length();
+        if (have > 0) blob.setRequestProperty("Range", "bytes=" + have + "-");
         int status = blob.getResponseCode();
         String location = blob.getHeaderField("Location");
         if (status >= 300 && status < 400 && location != null && location.startsWith("https://")) {
             blob.disconnect();
             blob = open(location);
+            if (have > 0) blob.setRequestProperty("Range", "bytes=" + have + "-");
         }
-        long have = part.length();
-        if (have > 0) blob.setRequestProperty("Range", "bytes=" + have + "-");
         try {
             status = blob.getResponseCode();
             boolean resumed = status == HttpURLConnection.HTTP_PARTIAL;

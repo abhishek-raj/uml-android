@@ -7,6 +7,10 @@ on early-init
     setprop ro.llk.enable 0
     setprop ro.khungtask.enable 0
 
+on early-init && property:ro.build.version.sdk=36
+    # Cold service starts under UML can exceed Android's 20 second deadline.
+    setprop ro.hw_timeout_multiplier 5
+
 on early-init && property:ro.boot.uml_persistent=1
     # Android init disables SysRq. Permit only sync (16) and remount-ro (32)
     # for the UML management console inside this guest.

@@ -13,10 +13,12 @@ final class Settings {
 
     private final Context context;
     private final SharedPreferences saved;
+    private final boolean android16;
 
-    Settings(Context context) {
+    Settings(Context context, Image.Release release) {
         this.context = context;
-        saved = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        android16 = release == Image.Release.ANDROID_16;
+        saved = context.getSharedPreferences(android16 ? "settings-16" : "settings", Context.MODE_PRIVATE);
     }
 
     private ActivityManager.MemoryInfo phone() {
@@ -40,7 +42,7 @@ final class Settings {
     }
 
     int memory() {
-        return saved.getInt("memory_mb", 0);
+        return saved.getInt("memory_mb", android16 ? 1536 : 0);
     }
 
     void setMemory(int mb) {
@@ -65,7 +67,7 @@ final class Settings {
 
     /** Whether Android draws every frame itself, instead of the faster display driver. */
     boolean compatible() {
-        return saved.getBoolean("compatible_graphics", false);
+        return !android16 && saved.getBoolean("compatible_graphics", false);
     }
 
     void setCompatible(boolean on) {
