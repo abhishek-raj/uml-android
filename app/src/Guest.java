@@ -45,6 +45,7 @@ final class Guest {
     }
 
     final Image image;
+    final Settings settings;
     private final Context context;
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final ArrayDeque<String> events = new ArrayDeque<>();
@@ -60,6 +61,7 @@ final class Guest {
     private Guest(Context context) {
         this.context = context;
         image = new Image(context);
+        settings = new Settings(context);
     }
 
     State state() {
@@ -169,12 +171,14 @@ final class Guest {
                     "androidboot.use_memfd=1", "androidboot.redroid_gpu_mode=guest",
                     "androidboot.redroid_width=" + WIDTH, "androidboot.redroid_height=" + HEIGHT,
                     "androidboot.redroid_dpi=160", "androidboot.redroid_fps=60",
-                    "androidboot.uml_viewer=1", "androidboot.uml_mirror=1", "androidboot.uml_shm=" + (compatible() ? 1 : 2),
+                    "androidboot.uml_viewer=1", "androidboot.uml_mirror=1", "androidboot.uml_shm=" + (settings.compatible() ? 1 : 2),
                     "androidboot.uml_persistent=1", "androidboot.uml_net=1",
                     "androidboot.redroid_net_ndns=" + dns.size()));
             for (int i = 0; i < dns.size(); i++)
                 init.add("androidboot.redroid_net_dns" + (i + 1) + "=" + dns.get(i));
-            Uml guest = new Uml(context, image.dir, Arrays.asList("mem=1024M", "ncpus=2", "umid=android",
+            int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
+            Log.i(TAG, "Using " + memory + " MB and " + settings.cores() + " cores");
+            Uml guest = new Uml(context, image.dir, Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
                     "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "ssl1=fd:" + wakeFd.getFd() + ",null",
@@ -325,20 +329,6 @@ final class Guest {
     }
 
     private boolean again;
-
-    private android.content.SharedPreferences settings() {
-        return context.getSharedPreferences("settings", Context.MODE_PRIVATE);
-    }
-
-    /** Whether Android draws every frame itself, instead of the faster display driver. */
-    boolean compatible() {
-        return settings().getBoolean("compatible_graphics", false);
-    }
-
-    /** Takes effect the next time Android starts. */
-    void setCompatible(boolean on) {
-        settings().edit().putBoolean("compatible_graphics", on).apply();
-    }
 
     /** Shows the last frame again after a new surface appears. */
     void redraw() {

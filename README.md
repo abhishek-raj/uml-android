@@ -107,13 +107,20 @@ run. Build the kernel and passt first. It needs the tools listed above plus
   the folder if needed. Delete it afterwards to free the space.
 - **Start** runs Android as a foreground service, so it continues while the app
   is minimized. **Stop** saves `/data` before halting.
+- **Memory** is the most RAM the guest can use. **Automatic** picks 1 to 3 GB at
+  each start. It goes above 1 GB only if that is at most a quarter of the phone's
+  RAM and half of what is available.
+  The guest takes memory as it needs it, but doesn't give it back until it stops.
+- **CPU cores** sets one to four virtual CPUs. The default is two. Threads of the
+  same guest app still take turns, so more cores only help when several apps or
+  services are busy.
 - **Graphics** switches between **Fast** and **Compatible**, the older and slower
   screen path, for the next start. Use it if the screen looks wrong.
 - **Reset** erases the guest's data. **Remove** also deletes its system.
 
 The app keeps its own copy of everything in private storage and does not share
 data with guests started from Termux. Uninstalling it deletes the guest. Run
-one Android guest at a time: each uses 1 GiB of RAM.
+one Android guest at a time: each can use 1 GiB of RAM or more.
 
 Android normally kills apps' child processes beyond 32 in total, and this guest
 uses about 75. Turn on **Disable child process restrictions** in Developer

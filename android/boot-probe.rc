@@ -29,6 +29,8 @@ on post-fs-data && property:ro.boot.uml_net=1
 on post-fs-data
     write /dev/kmsg "uml-android: post-fs-data"
     mount fusectl none /sys/fs/fuse/connections
+    # An idle debug shell. Android warns that it slows the device down.
+    stop console
     start uml-logcat
 
 service uml-logcat /system/bin/logcat -b main -b system -b crash -v brief -f /dev/kmsg AndroidRuntime:V Zygote:V DEBUG:V ActivityManager:I ActivityTaskManager:I vold:I *:E

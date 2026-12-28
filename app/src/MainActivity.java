@@ -8,7 +8,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.widget.Button;
@@ -16,10 +15,13 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.function.IntConsumer;
+
 public final class MainActivity extends Activity {
     private Guest guest;
+    private Settings settings;
     private TextView status, warning, output;
-    private Button main, stop, graphics, reset, check;
+    private Button main, stop, memory, cores, graphics, reset, check;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
     static String describe(Guest guest) {
@@ -54,6 +56,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         guest = Guest.get(this);
+        settings = guest.settings;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(15, 20, 26));
@@ -67,17 +70,19 @@ public final class MainActivity extends Activity {
         warning = text(root, 14, Color.rgb(255, 200, 120));
         main = button(root, "", v -> primary());
         stop = button(root, "Stop Android", v -> guest.stop());
+        memory = button(root, "", v -> chooseMemory());
+        cores = button(root, "", v -> chooseCores());
         graphics = button(root, "", v -> chooseGraphics());
         reset = button(root, "Reset Android…", v -> confirmReset());
         check = button(root, "Check this phone", v -> check());
         output = text(root, 12, Color.rgb(200, 211, 221));
-        root.removeView(output);
         output.setTypeface(Typeface.MONOSPACE);
         output.setTextIsSelectable(true);
+        // The buttons may not fit in landscape or with large text.
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(output);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
+        scroll.setBackgroundColor(Color.rgb(15, 20, 26));
+        scroll.addView(root);
+        setContentView(scroll);
         if (Build.VERSION.SDK_INT >= 33)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
     }
@@ -105,8 +110,11 @@ public final class MainActivity extends Activity {
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setEnabled(state != Guest.State.STOPPING);
-        graphics.setText(guest.compatible() ? "Graphics: Compatible" : "Graphics: Fast");
-        graphics.setVisibility(stopped ? View.VISIBLE : View.GONE);
+        memory.setText("Memory: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
+        cores.setText("CPU cores: " + settings.cores());
+        graphics.setText(settings.compatible() ? "Graphics: Compatible" : "Graphics: Fast");
+        for (Button option : new Button[]{memory, cores, graphics})
+            option.setVisibility(stopped ? View.VISIBLE : View.GONE);
         reset.setVisibility(stopped && guest.image.installed() ? View.VISIBLE : View.GONE);
         check.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
@@ -115,7 +123,7 @@ public final class MainActivity extends Activity {
     private String childLimit() {
         if (Build.VERSION.SDK_INT < 31) return "";
         try {
-            String monitor = Settings.Global.getString(getContentResolver(),
+            String monitor = android.provider.Settings.Global.getString(getContentResolver(),
                     "settings_enable_monitor_phantom_procs");
             if ("false".equals(monitor)) return "";
             return "Android may kill the guest while it runs. Turn on \"Disable child process "
@@ -142,17 +150,47 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void chooseGraphics() {
-        String[] choices = {"Fast", "Compatible: slower, use it if the screen looks wrong"};
+    private void choose(String title, String[] names, int selected, IntConsumer save) {
         new AlertDialog.Builder(this)
-                .setTitle("Graphics")
-                .setSingleChoiceItems(choices, guest.compatible() ? 1 : 0, (d, which) -> {
-                    guest.setCompatible(which == 1);
+                .setTitle(title)
+                .setSingleChoiceItems(names, selected, (d, which) -> {
+                    save.accept(which);
                     refresh();
                     d.dismiss();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private static String size(int mb) {
+        return mb % 1024 == 0 ? mb / 1024 + " GB" : mb / 1024f + " GB";
+    }
+
+    private void chooseMemory() {
+        String[] names = new String[Settings.MEMORY.length];
+        int selected = 0;
+        for (int i = 0; i < names.length; i++) {
+            int mb = Settings.MEMORY[i];
+            names[i] = mb == 0 ? "Automatic (now " + size(settings.automaticMemory()) + ")"
+                    : size(mb) + (settings.tight(mb) ? ": your phone may stop Android" : "");
+            if (mb == settings.memory()) selected = i;
+        }
+        choose("Memory for Android", names, selected, i -> settings.setMemory(Settings.MEMORY[i]));
+    }
+
+    private void chooseCores() {
+        String[] names = new String[Settings.CORES.length];
+        int selected = 0;
+        for (int i = 0; i < names.length; i++) {
+            names[i] = String.valueOf(Settings.CORES[i]);
+            if (Settings.CORES[i] == settings.cores()) selected = i;
+        }
+        choose("CPU cores for Android", names, selected, i -> settings.setCores(Settings.CORES[i]));
+    }
+
+    private void chooseGraphics() {
+        choose("Graphics", new String[]{"Fast", "Compatible: slower, use it if the screen looks wrong"},
+                settings.compatible() ? 1 : 0, i -> settings.setCompatible(i == 1));
     }
 
     private void confirmReset() {

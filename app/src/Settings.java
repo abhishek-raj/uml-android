@@ -1,0 +1,66 @@
+package dev.rajab.umlapp;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** The user's choices. Each takes effect the next time Android starts. */
+final class Settings {
+    /** In MB. 0 chooses from the phone's memory at each start. */
+    static final int[] MEMORY = {0, 1024, 1536, 2048, 3072};
+    /** The kernel is built for at most four. */
+    static final int[] CORES = {1, 2, 3, 4};
+
+    private final Context context;
+    private final SharedPreferences saved;
+
+    Settings(Context context) {
+        this.context = context;
+        saved = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    private ActivityManager.MemoryInfo phone() {
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        context.getSystemService(ActivityManager.class).getMemoryInfo(info);
+        return info;
+    }
+
+    /** A quarter of the phone's memory, but no more than half of what is available. */
+    int automaticMemory() {
+        ActivityManager.MemoryInfo phone = phone();
+        long limit = Math.min(phone.totalMem / 4, phone.availMem / 2) >> 20;
+        int best = 1024;
+        for (int size : MEMORY) if (size > best && size <= limit) best = size;
+        return best;
+    }
+
+    /** Whether this leaves the phone so little memory that it may stop Android. */
+    boolean tight(int memory) {
+        return ((long) memory << 20) > phone().totalMem / 3;
+    }
+
+    int memory() {
+        return saved.getInt("memory_mb", 0);
+    }
+
+    void setMemory(int mb) {
+        saved.edit().putInt("memory_mb", mb).apply();
+    }
+
+    int cores() {
+        return saved.getInt("cores", 2);
+    }
+
+    void setCores(int count) {
+        saved.edit().putInt("cores", count).apply();
+    }
+
+    /** Whether Android draws every frame itself, instead of the faster display driver. */
+    boolean compatible() {
+        return saved.getBoolean("compatible_graphics", false);
+    }
+
+    void setCompatible(boolean on) {
+        saved.edit().putBoolean("compatible_graphics", on).apply();
+    }
+}
