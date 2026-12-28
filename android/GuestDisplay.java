@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -32,7 +33,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Runs under app_process inside the pinned Android 12 guest. */
+/** Runs under app_process inside the guest, without an Application object. */
 public final class GuestDisplay {
     private static final File ACTIVE = new File("active");
     private static final File EVENT = new File("event");
@@ -44,14 +45,20 @@ public final class GuestDisplay {
     private final AtomicLong notifications = new AtomicLong();
     private volatile long acquired, publishedFrames, encodeNs;
 
-    private final Object input = InputManager.class.getMethod("getInstance").invoke(null);
-    private final Method inject = InputManager.class.getMethod("injectInputEvent", InputEvent.class, int.class);
+    private final Object input;
+    private final Method inject;
 
     private boolean touching;
     private long touchStart;
     private float touchX, touchY;
 
-    private GuestDisplay() throws Exception {}
+    private GuestDisplay() throws Exception {
+        // Newer InputManager.getInstance() needs ActivityThread.currentApplication().
+        Class<?> manager = Build.VERSION.SDK_INT >= 34
+                ? Class.forName("android.hardware.input.InputManagerGlobal") : InputManager.class;
+        input = manager.getMethod("getInstance").invoke(null);
+        inject = manager.getMethod("injectInputEvent", InputEvent.class, int.class);
+    }
 
     private void motion(int action, long start, float x, float y) throws Exception {
         motion(action, start, SystemClock.uptimeMillis(), x, y);
@@ -350,9 +357,12 @@ public final class GuestDisplay {
         GuestDisplay display = new GuestDisplay();
         boolean direct = args.length > 0 && "2".equals(args[0]);
         if (direct && driverSendsFrames()) {
+            System.err.println("uml-display: direct input ready");
             display.receiveInput();
             return;
         }
+        if (Build.VERSION.SDK_INT >= 36)
+            throw new IOException("Android 16 requires the UML display driver");
         if (direct) System.err.println("uml-display: display driver inactive, mirroring instead");
         FileDescriptor shared = direct || args.length > 0 && "1".equals(args[0])
                 ? Os.open("/dev/uml-display", OsConstants.O_RDWR | OsConstants.O_CLOEXEC, 0) : null;

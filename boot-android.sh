@@ -19,21 +19,28 @@ for option in "$@"; do
 done
 if [[ -z $storage ]]; then
     storage=--disposable
-    if [[ $mode == --viewer || $mode == --surface ]]; then storage=--persistent; fi
+    if [[ $version == 12 && ( $mode == --viewer || $mode == --surface ) ]]; then storage=--persistent; fi
 fi
 
 work=$base/build/android
 size=3G
 checks=()
 if [[ $version == 16 ]]; then
-    if [[ $storage != --disposable || ( -n $mode && $mode != --prepare ) ]]; then
-        echo "Android 16 supports only disposable headless boots." >&2
+    if [[ $storage != --disposable ]]; then
+        echo "Android 16 supports only disposable boots." >&2
         exit 2
     fi
     work=$base/build/android-16
     size=4G
     checks=(--verify16)
     export UML_RAM_MEMFD=1
+    if [[ $mode == --viewer || $mode == --surface ]]; then
+        if [[ ${UML_DISPLAY:-direct} != direct || ${UML_FORMAT:-shm} != shm ]]; then
+            echo "Android 16 viewers need UML_DISPLAY=direct and UML_FORMAT=shm." >&2
+            exit 2
+        fi
+        UML_RAM_MB=${UML_RAM_MB:-1536}
+    fi
 fi
 mkdir -p "$work"/{run,share}
 cd "$work"
@@ -161,7 +168,7 @@ if (( mirror )) && [[ $display == direct ]]; then
     install_guest "$work/hwcomposer.so" /vendor/lib64/hw/hwcomposer.uml.so
 fi
 grep -qx 'CONFIG_PAGE_SIZE_4KB=y' "$kernel/kernel.config" || {
-    echo "Rebuild with bash build-kernel.sh for 4 KiB Android 12 binaries." >&2
+    echo "Rebuild with bash build-kernel.sh for 4 KiB Android binaries." >&2
     exit 1
 }
 

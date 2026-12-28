@@ -207,12 +207,12 @@ def run():
                         stop.set()
                 if verify16 and line.strip() == b"uml-android: Android 16 services passed":
                     verified = True
-                    if completed:
+                    if completed and not server:
                         stop.set()
                 if verify16 and line.startswith(b"uml-android: Android 16 check failed:"):
                     stop.set()
                 if framebuffer and line.strip() == b"uml-android: shared display failed":
-                    raise SystemExit("Shared display failed; see build/android/boot.log")
+                    raise SystemExit(f"Shared display failed; see {Path.cwd() / 'boot.log'}")
         status = process.wait()
         stop.set()
         worker.join()

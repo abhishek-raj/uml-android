@@ -1,8 +1,9 @@
 # UML Android
 
 Build and boot a separate ARM64 Linux kernel inside Termux on an unrooted
-Android phone. Boot ReDroid 12 in a native SurfaceView or a local browser, run a headless
-boot test, or use a small static `/init` probe. None replaces the phone's kernel.
+Android phone. Boot ReDroid 12 or experimental ReDroid 16 in a native SurfaceView
+or a local browser, run a headless boot test, or use a small static `/init` probe.
+None replaces the phone's kernel.
 
 ## Credits and source provenance
 
@@ -70,7 +71,8 @@ and object cache in `build/native/` and publishes `libvmlinux.so` and
 
 ## Persistent user data
 
-`--surface` and `--viewer` share the same persistent `/data` by default.
+On Android 12, `--surface` and `--viewer` share the same persistent `/data` by default.
+Android 16 is always disposable and rejects `--persistent`.
 Apps, settings, and internal user files live in
 `~/.local/share/uml-android/userdata.img`, a private sparse ext4 image with
 a 3 GiB capacity. It grows as data is written. It is outside `build/` and
@@ -162,9 +164,9 @@ Android's software OpenGL still draws the rest, such as scaling animations.
 
 Previously the screen was mirrored, so Android drew every frame with OpenGL.
 Switching between that and the new path within one boot, on a throttled phone,
-gave 15.6 and 25.9 screen updates a second while scrolling Settings. If the
-wrapper can't start, the guest mirrors the screen. `UML_DISPLAY=mirror` selects
-that too.
+gave 15.6 and 25.9 screen updates a second while scrolling Settings. On Android 12,
+if the wrapper can't start, the guest mirrors the screen. `UML_DISPLAY=mirror`
+selects that too. Android 16 requires the direct driver.
 
 ## Native Android screen
 
@@ -286,18 +288,29 @@ It downloads a 578 MiB layer, verifies it, and creates a sparse 3 GiB
 ext4 image with a guest-only init probe. Use `bash boot-android.sh --prepare`
 to prepare the image without starting the guest.
 
-For an experimental **headless** Android 16 boot, rebuild the kernel, then run
-`bash boot-android.sh --android16`. This uses the pinned ReDroid 16 64-only
+For experimental **Android 16** on Termux, rebuild the kernel, then choose one:
+
+```sh
+bash boot-android.sh --android16              # headless service check
+bash boot-android.sh --android16 --viewer     # local browser
+bash boot-android.sh --android16 --surface    # UML Display companion
+```
+
+This uses the pinned ReDroid 16 64-only
 ARM64 layer (700 MiB) and a separate sparse 4 GiB disk in `build/android-16/`
 (about 1.6 GiB allocated after unpacking). Allow extra space for the temporary
-overlay. It never attaches Android 12's data. The first boot can take several
-minutes; override the 660-second timeout with `BOOT_TIMEOUT`.
+overlay. It never attaches Android 12's data. Changes are discarded at shutdown.
+The standalone UML Android app still runs Android 12.
 
 The test waits for SDK 36 to finish booting, checks netd, its pinned allowlist
 filter and SurfaceFlinger, and checks the Ethernet address when networking is
-enabled. It then stops the guest. This does **not** verify a usable UI: the
-Settings window gained focus in testing but captured frames appeared blank.
-The APK, interactive viewers and persistent storage still target Android 12.
+enabled. Headless boots stop there (`BOOT_TIMEOUT` defaults to 660 seconds).
+Interactive boots keep running, use 1.5 GiB RAM by default, and require the
+shared-memory direct display. Android 16 uses `InputManagerGlobal` because the
+guest helper runs outside an application. Wait for the launcher and
+`uml-display: direct input ready` in `build/android-16/boot.log` before interacting.
+The screen may stay blank for several minutes during a cold boot. The guest
+allows longer service startup timeouts, which can also delay detection of hangs.
 
 The default is two virtual CPUs, 1 GiB guest RAM and software rendering
 at 480x800. The kernel supports up to four CPUs (`UML_CPUS=4`); UML's

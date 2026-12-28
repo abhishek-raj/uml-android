@@ -1,3 +1,7 @@
+on early-init
+    # Cold service starts under UML can exceed Android's 20 second deadline.
+    setprop ro.hw_timeout_multiplier 5
+
 on property:sys.boot_completed=1
     start uml-verify16
 

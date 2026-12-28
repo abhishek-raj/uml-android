@@ -72,7 +72,7 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
         status = new TextView(this);
         status.setTextColor(Color.rgb(144, 227, 207));
         status.setPadding(dp(16), 0, 0, 0);
-        status.setText("ReDroid 12  /  Connecting");
+        status.setText("ReDroid  /  Connecting");
         status.setOnClickListener(v -> {
             if (connection == null && display.getHolder().getSurface().isValid()) {
                 retries = 0;
@@ -198,7 +198,7 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         Socket socket = new Socket();
-        status.setText("ReDroid 12  /  Connecting");
+        status.setText("ReDroid  /  Connecting");
         connection = socket;
         display.setKeepScreenOn(true);
         new Thread(() -> render(holder, socket, port, session), "uml-surface").start();
@@ -217,7 +217,7 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
             Bitmap bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
             bitmap.setHasAlpha(false);
             runOnUiThread(() -> {
-                if (connection == socket) status.setText("ReDroid 12  /  Waiting for display");
+                if (connection == socket) status.setText("ReDroid  /  Waiting for display");
             });
             boolean first = true;
             while (socket == connection) {
@@ -240,7 +240,7 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
                         if (connection != socket) return;
                         retries = 0;
                         live = true;
-                        status.setText("ReDroid 12  /  Live");
+                        status.setText("ReDroid  /  Live");
                     });
                 }
             }
@@ -256,7 +256,7 @@ public final class DisplayActivity extends Activity implements SurfaceHolder.Cal
                     if (stopping) {
                         status.setText("Stop requested");
                     } else if (retries < 3) {
-                        status.setText("ReDroid 12  /  Reconnecting");
+                        status.setText("ReDroid  /  Reconnecting");
                         display.postDelayed(() -> connect(holder), 500L << retries++);
                     } else {
                         status.setText("Disconnected  /  Tap here to retry");
