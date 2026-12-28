@@ -210,7 +210,7 @@ failed:
 }
 
 /* The mailbox shared with the guest's /dev/uml-display driver. */
-enum { WIDTH = 480, HEIGHT = 800, HEADER = 4096, IDLE = 0, REQUESTED = 1, READY = 2 };
+enum { WIDTH = 480, HEIGHT = 800, HEADER = 4096, IDLE = 0, REQUESTED = 1, READY = 2, DRAWN = 1 /* offset */ };
 
 JAVA(jlong, map)(JNIEnv *env, jclass c, jint fd) {
     (void)c;
@@ -227,13 +227,17 @@ JAVA(void, unmap)(JNIEnv *env, jclass c, jlong frame) {
     munmap((void *)frame, HEADER + WIDTH * HEIGHT * 4);
 }
 
-/* Draws the finished frame, if there is one, and asks for the next. */
-JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame) {
+/*
+ * Draws the finished frame, if there is one, and asks for the next. A new surface
+ * can show the last frame "again". That leaves the state alone, because the guest
+ * may be writing the next frame, which then follows as usual.
+ */
+JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jboolean again) {
     (void)c;
     _Atomic uint8_t *state = (_Atomic uint8_t *)frame;
     uint8_t now = atomic_load_explicit(state, memory_order_acquire);
     if (now == IDLE) atomic_store_explicit(state, REQUESTED, memory_order_release);
-    if (now != READY) return JNI_FALSE;
+    if (now != READY && !(again && ((uint8_t *)frame)[DRAWN])) return JNI_FALSE;
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
     ANativeWindow_Buffer buffer;
     if (!window) return JNI_FALSE;
@@ -249,6 +253,7 @@ JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame) {
         ANativeWindow_unlockAndPost(window);
     }
     ANativeWindow_release(window);
-    if (drawn) atomic_store_explicit(state, REQUESTED, memory_order_release);
+    if (drawn) ((uint8_t *)frame)[DRAWN] = 1;
+    if (drawn && now == READY) atomic_store_explicit(state, REQUESTED, memory_order_release);
     return drawn;
 }

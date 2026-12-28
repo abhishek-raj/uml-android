@@ -169,7 +169,7 @@ final class Guest {
                     "androidboot.use_memfd=1", "androidboot.redroid_gpu_mode=guest",
                     "androidboot.redroid_width=" + WIDTH, "androidboot.redroid_height=" + HEIGHT,
                     "androidboot.redroid_dpi=160", "androidboot.redroid_fps=60",
-                    "androidboot.uml_viewer=1", "androidboot.uml_mirror=1", "androidboot.uml_shm=1",
+                    "androidboot.uml_viewer=1", "androidboot.uml_mirror=1", "androidboot.uml_shm=" + (compatible() ? 1 : 2),
                     "androidboot.uml_persistent=1", "androidboot.uml_net=1",
                     "androidboot.redroid_net_ndns=" + dns.size()));
             for (int i = 0; i < dns.size(); i++)
@@ -324,18 +324,35 @@ final class Guest {
         }
     }
 
-    /** Asks for the current screen again after a new surface appears. */
+    private boolean again;
+
+    private android.content.SharedPreferences settings() {
+        return context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    /** Whether Android draws every frame itself, instead of the faster display driver. */
+    boolean compatible() {
+        return settings().getBoolean("compatible_graphics", false);
+    }
+
+    /** Takes effect the next time Android starts. */
+    void setCompatible(boolean on) {
+        settings().edit().putBoolean("compatible_graphics", on).apply();
+    }
+
+    /** Shows the last frame again after a new surface appears. */
     void redraw() {
-        File dir = share;
-        if (dir != null) try {
-            new File(dir, "redraw").createNewFile();
-        } catch (IOException ignored) {}
+        synchronized (frameLock) {
+            again = true;
+        }
     }
 
     /** Draws the newest frame if one is ready. */
     boolean present(Surface surface) {
         synchronized (frameLock) {
-            return frame != 0 && surface.isValid() && Native.present(surface, frame);
+            boolean drawn = frame != 0 && surface.isValid() && Native.present(surface, frame, again);
+            if (drawn) again = false;
+            return drawn;
         }
     }
 

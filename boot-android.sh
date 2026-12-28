@@ -92,7 +92,7 @@ fi
 viewer=()
 limit=${BOOT_TIMEOUT:-480}
 fps=${UML_FPS:-10}
-display=${UML_DISPLAY:-mirror}
+display=${UML_DISPLAY:-direct}
 format=${UML_FORMAT:-shm}
 case $mode in
     --viewer|--surface)
@@ -100,17 +100,17 @@ case $mode in
         limit=${VIEWER_TIMEOUT:-1800}
         fps=${UML_FPS:-60}
         if [[ $mode == --surface ]]; then
-            display=mirror
+            [[ $display == mirror ]] || display=direct
             format=shm
         fi
         ;;
 esac
 [[ $fps =~ ^[1-9][0-9]{0,2}$ ]] || { echo "Invalid UML_FPS" >&2; exit 2; }
-[[ $display == mirror || $display == legacy ]] || { echo "Invalid UML_DISPLAY" >&2; exit 2; }
+[[ $display == direct || $display == mirror || $display == legacy ]] || { echo "Invalid UML_DISPLAY" >&2; exit 2; }
 [[ $format == shm || $format == jpeg || $format == raw ]] || { echo "Invalid UML_FORMAT" >&2; exit 2; }
 mirror=0
 sdk=${ANDROID_JAR:-${ANDROID_HOME:-$HOME/android-sdk}/platforms/android-36/android.jar}
-if (( ${#viewer[@]} )) && [[ $display == mirror ]]; then
+if (( ${#viewer[@]} )) && [[ $display != legacy ]]; then
     src=$base/android/GuestDisplay.java
     if [[ -f .mirror && -f uml-display.jar && ! $src -nt .mirror ]]; then
         install_guest "$work/uml-display.jar" /system/framework/uml-display.jar
@@ -129,6 +129,17 @@ if (( ${#viewer[@]} )) && [[ $display == mirror ]]; then
         echo "Missing javac, d8 or $sdk; using screencap." >&2
     fi
 fi
+if [[ $format != shm ]]; then display=mirror; fi
+if (( mirror )) && [[ $display == direct ]]; then
+    if [[ ! -f hwcomposer.so || "$base/android/hwcomposer_uml.c" -nt hwcomposer.so ]]; then
+        toolchain=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64
+        clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
+            -L"$toolchain/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -fvisibility=hidden \
+            -Wall -Wextra -Werror "$base/android/hwcomposer_uml.c" -llog -o hwcomposer.so
+    fi
+    chmod 644 hwcomposer.so
+    install_guest "$work/hwcomposer.so" /vendor/lib64/hw/hwcomposer.uml.so
+fi
 grep -qx 'CONFIG_PAGE_SIZE_4KB=y' "$kernel/kernel.config" || {
     echo "Rebuild with bash build-kernel.sh for 4 KiB Android 12 binaries." >&2
     exit 1
@@ -138,7 +149,7 @@ grep -qx 'CONFIG_PAGE_SIZE_4KB=y' "$kernel/kernel.config" || {
 overlay=$(mktemp -d "$work/boot.XXXXXXXX")
 mkdir "$overlay/share"
 cleanup() {
-    rm -f "$overlay/disk.cow" "$overlay/wake" "$overlay/share/"{frame.png,next.png,frame.jpg,frame.rgba,next.frame,raw,event,next,active,stats,stats.tmp,redraw}
+    rm -f "$overlay/disk.cow" "$overlay/wake" "$overlay/share/"{frame.png,next.png,frame.jpg,frame.rgba,next.frame,raw,event,next,active,stats,stats.tmp}
     rmdir "$overlay/share" "$overlay"
 }
 trap cleanup EXIT
@@ -151,6 +162,7 @@ if (( mirror )); then
                 exit 1
             fi
             shm=1
+            if [[ $display == direct ]]; then shm=2; fi
             viewer+=(--shm)
             ;;
         raw) touch "$overlay/share/raw" ;;

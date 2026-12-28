@@ -37,7 +37,7 @@ final class Image {
     static final int DOWNLOAD_MB = 580;
     private static final long NEEDED = 2800L << 20;
     private static final String[] OVERLAY = {"uml-init", "uml-display.sh", "uml-boot-probe.rc",
-            "uml-bluetooth.xml", "uml-display.jar"};
+            "uml-bluetooth.xml", "uml-display.jar", "uml-hwcomposer.so"};
 
     final File dir, root, data;
     private final Context context;

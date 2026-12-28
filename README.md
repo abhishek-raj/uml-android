@@ -107,6 +107,8 @@ run. Build the kernel and passt first. It needs the tools listed above plus
   the folder if needed. Delete it afterwards to free the space.
 - **Start** runs Android as a foreground service, so it continues while the app
   is minimized. **Stop** saves `/data` before halting.
+- **Graphics** switches between **Fast** and **Compatible**, the older and slower
+  screen path, for the next start. Use it if the screen looks wrong.
 - **Reset** erases the guest's data. **Remove** also deletes its system.
 
 The app keeps its own copy of everything in private storage and does not share
@@ -125,6 +127,19 @@ adb shell am start-foreground-service -n dev.rajab.umlapp/.GuestService
 adb shell am startservice -n dev.rajab.umlapp/.GuestService -a stop
 adb logcat -s UmlGuest
 ```
+
+## How frames reach the screen
+
+ReDroid's display driver never combines the guest's layers, such as an app and
+its status bar. `android/hwcomposer_uml.c` wraps that driver, copies or blends
+simple full-width layers itself and writes each frame to `/dev/uml-display`.
+Android's software OpenGL still draws the rest, such as scaling animations.
+
+Previously the screen was mirrored, so Android drew every frame with OpenGL.
+Switching between that and the new path within one boot, on a throttled phone,
+gave 15.6 and 25.9 screen updates a second while scrolling Settings. If the
+wrapper can't start, the guest mirrors the screen. `UML_DISPLAY=mirror` selects
+that too.
 
 ## Native Android screen
 
@@ -168,7 +183,8 @@ screen send Back, Home, Recents and Wake to **the guest only**.
 
 The default viewer builds `android/GuestDisplay.java` with `javac`, `d8` and
 `$ANDROID_HOME/platforms/android-36/android.jar` (override with `ANDROID_JAR`).
-The helper runs inside ReDroid, not on the phone's Android framework. It
+The helper runs inside ReDroid, not on the phone's Android framework. In the
+file formats, or with `UML_DISPLAY=mirror`, it
 mirrors the guest's 480x800 display into an ImageReader, skips unchanged
 pixels and publishes the latest requested frame. A separate input thread
 handles gestures. The browser waits for new frames instead of downloading
@@ -212,11 +228,11 @@ refresh period in nanoseconds. A 16,666,666 ns period does **not** imply 60
 distinct frames per second. Capture uses ImageReader notifications and the
 browser requests the next frame as soon as the previous request finishes.
 
-To benchmark, start a disposable viewer from the project directory without
+The benchmark only measures the mirrored path. Start a disposable viewer from the project directory without
 opening the browser. Keep the local URL in the ignored `build/` directory.
 
 ```sh
-UML_OPEN=0 UML_RAM_MB=768 bash boot-android.sh --viewer --disposable >build/viewer.log 2>&1
+UML_DISPLAY=mirror UML_OPEN=0 UML_RAM_MB=768 bash boot-android.sh --viewer --disposable >build/viewer.log 2>&1
 ```
 
 In a second Termux session, wait for `uml-display: mirror ready` in

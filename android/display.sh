@@ -11,7 +11,7 @@ if [ "$(getprop ro.boot.uml_mirror)" = 1 ]; then
     echo "uml-android: refresh period ns $(dumpsys SurfaceFlinger --latency | head -n 1)" > /dev/kmsg
     shm=$(getprop ro.boot.uml_shm)
     CLASSPATH=/system/framework/uml-display.jar app_process /system/bin GuestDisplay "$shm"
-    if [ "$shm" = 1 ]; then
+    if [ "$shm" != 0 ]; then
         echo "uml-android: shared display failed" > /dev/kmsg
         exit 1
     fi

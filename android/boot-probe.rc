@@ -12,6 +12,13 @@ on early-init && property:ro.boot.uml_persistent=1
     # for the UML management console inside this guest.
     write /proc/sys/kernel/sysrq 48
 
+# Take finished frames from the display driver instead of drawing them again.
+on early-init && property:ro.boot.uml_shm=2
+    setprop ro.hardware.hwcomposer uml
+
+on post-fs && property:ro.boot.uml_shm=2
+    chown system graphics /dev/uml-display
+
 # ReDroid copies eth0's static address into Android's Ethernet settings.
 on post-fs-data && property:ro.boot.uml_net=1
     exec -- /system/bin/ip link set vec0 name eth0

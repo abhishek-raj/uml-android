@@ -7,7 +7,7 @@ import socketserver
 import subprocess
 import threading
 
-from framebuffer import HEADER, READY, REQUESTED
+from framebuffer import HEADER, IDLE, READY, REQUESTED
 from viewer import publish_event
 
 
@@ -29,8 +29,6 @@ def start(share, halt, framebuffer, persistent):
                     hello.extend(chunk)
                 if not secrets.compare_digest(hello, session.encode() + b"\n"):
                     return
-                # A static guest may have no pending frame after activity recreation.
-                (share / "redraw").touch()
                 client.sendall(b"S")
                 print("Surface connected", flush=True)
                 self.stream(client)
@@ -46,9 +44,10 @@ def start(share, halt, framebuffer, persistent):
         def exchange(self, client, events):
             pending = False
             data = b""
-            # A reconnect can immediately draw the last stable frame. Don't
-            # release a ready slot until the activity has copied its pixels.
-            first = True
+            # A static guest sends no new frame, so a new connection shows the last
+            # one again. Only release the slot after drawing a frame that was ready.
+            again = self.server.drawn
+            taken = False
             memory = framebuffer.memory
             while not stopping.is_set():
                 readable, _, _ = select.select([client], [], [], 0.004 if pending or events else 0.25)
@@ -60,10 +59,10 @@ def start(share, halt, framebuffer, persistent):
                     while b"\n" in data:
                         line, data = data.split(b"\n", 1)
                         if line == b"next" and not pending:
-                            if not first or memory[0] != READY:
+                            if taken or memory[0] == IDLE:
                                 memory[0] = REQUESTED
                             pending = True
-                            first = False
+                            taken = False
                         elif line == b"stop":
                             halt()
                             return
@@ -79,14 +78,18 @@ def start(share, halt, framebuffer, persistent):
                 # Keep input ordered while the guest is still reading the last event.
                 if events and publish_event(share, events[0]) != 409:
                     events.popleft()
-                if pending and memory[0] == READY:
+                ready = memory[0] == READY
+                if pending and (ready or again):
                     client.sendall(b"F")
                     with memoryview(memory)[HEADER:] as pixels:
                         client.sendall(pixels)
-                    pending = False
+                    self.server.drawn = True
+                    pending = again = False
+                    taken = ready
 
     class Server(socketserver.TCPServer):
         cancel_owed = False
+        drawn = False
 
         def service_actions(self):
             # Runs between connections. Retry until the guest has room for it.

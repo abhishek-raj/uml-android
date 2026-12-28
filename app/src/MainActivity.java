@@ -19,7 +19,7 @@ import android.widget.TextView;
 public final class MainActivity extends Activity {
     private Guest guest;
     private TextView status, warning, output;
-    private Button main, stop, reset, check;
+    private Button main, stop, graphics, reset, check;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
     static String describe(Guest guest) {
@@ -67,6 +67,7 @@ public final class MainActivity extends Activity {
         warning = text(root, 14, Color.rgb(255, 200, 120));
         main = button(root, "", v -> primary());
         stop = button(root, "Stop Android", v -> guest.stop());
+        graphics = button(root, "", v -> chooseGraphics());
         reset = button(root, "Reset Android…", v -> confirmReset());
         check = button(root, "Check this phone", v -> check());
         output = text(root, 12, Color.rgb(200, 211, 221));
@@ -104,6 +105,8 @@ public final class MainActivity extends Activity {
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setEnabled(state != Guest.State.STOPPING);
+        graphics.setText(guest.compatible() ? "Graphics: Compatible" : "Graphics: Fast");
+        graphics.setVisibility(stopped ? View.VISIBLE : View.GONE);
         reset.setVisibility(stopped && guest.image.installed() ? View.VISIBLE : View.GONE);
         check.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
@@ -137,6 +140,19 @@ public final class MainActivity extends Activity {
                     .setPositiveButton("Download", (d, which) -> GuestService.start(this))
                     .show();
         }
+    }
+
+    private void chooseGraphics() {
+        String[] choices = {"Fast", "Compatible: slower, use it if the screen looks wrong"};
+        new AlertDialog.Builder(this)
+                .setTitle("Graphics")
+                .setSingleChoiceItems(choices, guest.compatible() ? 1 : 0, (d, which) -> {
+                    guest.setCompatible(which == 1);
+                    refresh();
+                    d.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void confirmReset() {

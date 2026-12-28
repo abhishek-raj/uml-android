@@ -36,7 +36,6 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class GuestDisplay {
     private static final File ACTIVE = new File("active");
     private static final File EVENT = new File("event");
-    private static final File REDRAW = new File("redraw");
     private static final File RAW = new File("raw");
     private static final File NEXT = new File("next.frame");
     private static final File JPEG_FRAME = new File("frame.jpg");
@@ -261,13 +260,12 @@ public final class GuestDisplay {
                     ready = published == null || !bitmap.sameAs(published);
                 }
             }
-            // A reconnect or format change needs a frame even on an idle screen.
-            boolean resend = !ready && published != null && (shared != null
-                    ? REDRAW.exists() : ACTIVE.exists() && raw != RAW.isFile());
+            // A format change needs a frame even on an idle screen.
+            boolean resend = !ready && published != null && shared == null
+                    && ACTIVE.exists() && raw != RAW.isFile();
             boolean requested = (ready || resend) && (shared == null ? ACTIVE.delete()
                     : Os.read(shared, request, 0, 1) == 1 && request[0] == 1);
             if (requested) {
-                if (shared != null && REDRAW.exists()) REDRAW.delete();
                 long before = System.nanoTime();
                 raw = shared != null || RAW.isFile();
                 Bitmap source = resend ? published : bitmap;
@@ -310,10 +308,30 @@ public final class GuestDisplay {
             throw new IOException("Cannot publish frame");
     }
 
+    // Our hwcomposer keeps the device open for as long as it works.
+    private static boolean driverSendsFrames() {
+        String[] processes = new File("/proc").list((dir, name) -> Character.isDigit(name.charAt(0)));
+        if (processes != null) for (String pid : processes) {
+            String[] files = new File("/proc/" + pid + "/fd").list();
+            if (files != null) for (String fd : files) try {
+                if ("/dev/uml-display".equals(Os.readlink("/proc/" + pid + "/fd/" + fd))) return true;
+            } catch (android.system.ErrnoException e) {
+                // It was closed meanwhile.
+            }
+        }
+        return false;
+    }
+
     public static void main(String[] args) throws Exception {
         Looper.prepareMainLooper();
         GuestDisplay display = new GuestDisplay();
-        FileDescriptor shared = args.length > 0 && "1".equals(args[0])
+        boolean direct = args.length > 0 && "2".equals(args[0]);
+        if (direct && driverSendsFrames()) {
+            display.receiveInput();
+            return;
+        }
+        if (direct) System.err.println("uml-display: display driver inactive, mirroring instead");
+        FileDescriptor shared = direct || args.length > 0 && "1".equals(args[0])
                 ? Os.open("/dev/uml-display", OsConstants.O_RDWR | OsConstants.O_CLOEXEC, 0) : null;
         Thread input = new Thread(display::receiveInput, "uml-input");
         input.setDaemon(true);
