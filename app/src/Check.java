@@ -1,6 +1,7 @@
 package dev.rajab.umlapp;
 
 import android.content.Context;
+import android.os.Build;
 import android.system.Os;
 import android.system.OsConstants;
 
@@ -19,10 +20,12 @@ final class Check {
 
     static boolean run(Context context, Consumer<String> log) {
         try {
+            log.accept("Phone: " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
+                    + ", kernel " + Os.uname().release);
             long page = Os.sysconf(OsConstants._SC_PAGESIZE);
             log.accept("Memory page size: " + page + " bytes");
             if (page != 4096) {
-                log.accept("Android 12 guests need 4096-byte pages.");
+                log.accept("Android guests need 4096-byte pages.");
                 return false;
             }
             long cores = Cores.fast();

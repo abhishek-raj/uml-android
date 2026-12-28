@@ -49,7 +49,9 @@ redistributed kernel builds.
 
 ## Build on the phone
 
-Tested on an ARM64 Galaxy S24 FE with Android 17 and Termux. This guest
+Tested on an ARM64 Galaxy S24 FE with Android 17 and Termux. Phones with kernels
+older than 5.9 lack `close_range`; `android/uml-close-range.patch` works around
+that, but has only been tested by hiding newer system calls on the S24 FE. This guest
 requires a 4 KiB host page size (`getconf PAGE_SIZE` must print `4096`). Use internal
 Termux storage with several GiB free. The host tools target Android API 34.
 The compiler runs on ARM64; only the headers and static libraries from the
@@ -415,6 +417,15 @@ path containing another matching kernel and stub to test those instead.
   then checks each one through copy-on-write, odd-sized unmaps, moves and
   reloads. It also truncates a shared file while another process writes to it.
   Prints how many page faults that took. Set `UML_CPUS=2` to test both CPUs.
+- `android/oldhost.c`: runs a command as an older phone would, with every
+  system call added after Linux 4.19 missing. `--trap` makes `close_range` raise
+  `SIGSYS` instead. It does not imitate other old-kernel differences:
+
+  ```sh
+  clang -O2 -o build/oldhost android/oldhost.c
+  build/oldhost bash probe.sh --jit
+  build/oldhost bash boot-android.sh --disposable
+  ```
 - `bash probe.sh --bench`: compare integer arithmetic, raw `getpid` calls,
   page faults, pipe round trips and process creation
   in the same executable natively and under UML. CPU clock changes affect

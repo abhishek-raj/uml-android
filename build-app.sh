@@ -24,6 +24,10 @@ if ! grep -aq 'mutex.turnstile_spin' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for CPU waiting options." >&2
     exit 1
 fi
+if ! grep -aq 'Checking close_range' build/binder/libvmlinux.so; then
+    echo "Rebuild the UML kernel with bash build-kernel.sh for phones with older kernels." >&2
+    exit 1
+fi
 install -m755 build/binder/libvmlinux.so build/binder/libuml-stub.so "$lib/"
 install -m755 build/passt/passt "$lib/libpasst.so"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
