@@ -1,0 +1,431 @@
+--- a/arch/arm64/um/vdso/Makefile
++++ b/arch/arm64/um/vdso/Makefile
+@@ -3,7 +3,7 @@
+ # Building the vDSO image for UML/arm64.
+ 
+ # Objects that go into the vDSO itself
+-vobjs-y := vdso-note.o sigreturn.o
++vobjs-y := vdso-note.o sigreturn.o vclock.o
+ 
+ # Objects linked into the UML kernel
+ obj-y += vdso.o vma.o
+@@ -67,6 +67,7 @@
+ 
+ CFLAGS_REMOVE_vdso-note.o = -pg -fprofile-arcs -ftest-coverage
+ CFLAGS_REMOVE_sigreturn.o = -pg -fprofile-arcs -ftest-coverage
++CFLAGS_REMOVE_vclock.o = -pg -fprofile-arcs -ftest-coverage
+ 
+ KCOV_INSTRUMENT := n
+ KASAN_SANITIZE  := n
+--- /dev/null
++++ b/arch/arm64/um/vdso/vclock.c
+@@ -0,0 +1,117 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Guest clock reads that don't enter the UML kernel.
++ *
++ * A guest syscall costs UML two host context switches, and userspace reads
++ * clocks constantly. This runs in the guest process: no kernel symbols, no
++ * writable data.
++ */
++#include <linux/types.h>
++#include <uapi/asm-generic/errno-base.h>
++#include <uapi/linux/time.h>
++#include <asm/unistd.h>
++#include "vclock.h"
++
++extern const struct um_vclock um_vvar __attribute__((visibility("hidden")));
++
++#define NSEC 1000000000UL
++
++int __kernel_clock_gettime(int clock, struct __kernel_timespec *ts);
++int __kernel_gettimeofday(struct __kernel_old_timeval *tv, struct timezone *tz);
++int __kernel_clock_getres(int clock, struct __kernel_timespec *ts);
++
++static __always_inline long fallback(long nr, long arg0, long arg1)
++{
++	register long x8 asm("x8") = nr;
++	register long x0 asm("x0") = arg0;
++	register long x1 asm("x1") = arg1;
++
++	asm volatile("svc #0" : "+r" (x0) : "r" (x1), "r" (x8) : "memory", "cc");
++	return x0;
++}
++
++static __always_inline int read_clock(int clock, __u64 *sec, __u64 *nsec)
++{
++	const volatile struct um_vclock *v = &um_vvar;
++	__u32 seq;
++
++	do {
++		__u64 s, n, cycles;
++		__u32 shift;
++		int coarse = 0;
++
++		while ((seq = v->seq) & 1)
++			asm volatile("yield" : : : "memory");
++		asm volatile("dmb ishld" : : : "memory");
++		if (!v->valid)
++			return -1;
++
++		if (clock == CLOCK_MONOTONIC) {
++			s = v->mono_sec;
++			n = v->mono_nsec;
++		} else if (clock == CLOCK_REALTIME) {
++			s = v->real_sec;
++			n = v->real_nsec;
++		} else if (clock == CLOCK_BOOTTIME) {
++			s = v->boot_sec;
++			n = v->boot_nsec;
++		} else if (clock == CLOCK_MONOTONIC_COARSE) {
++			s = v->mono_coarse_sec;
++			n = v->mono_coarse_nsec;
++			coarse = 1;
++		} else if (clock == CLOCK_REALTIME_COARSE) {
++			s = v->real_coarse_sec;
++			n = v->real_coarse_nsec;
++			coarse = 1;
++		} else {
++			return -1;
++		}
++
++		if (!coarse) {
++			shift = v->shift;
++			cycles = um_counter() - v->cycle_last;
++			if ((__s64)cycles < 0)
++				cycles = 0;
++			if (cycles > v->max_cycles)
++				return -1;
++			n = (n + cycles * v->mult) >> shift;
++		}
++		*sec = s;
++		*nsec = n;
++		asm volatile("dmb ishld" : : : "memory");
++	} while (v->seq != seq);
++
++	while (*nsec >= NSEC) {
++		*nsec -= NSEC;
++		++*sec;
++	}
++	return 0;
++}
++
++int __kernel_clock_gettime(int clock, struct __kernel_timespec *ts)
++{
++	__u64 sec, nsec;
++
++	if (read_clock(clock, &sec, &nsec))
++		return fallback(__NR_clock_gettime, clock, (long)ts);
++	ts->tv_sec = sec;
++	ts->tv_nsec = nsec;
++	return 0;
++}
++
++int __kernel_gettimeofday(struct __kernel_old_timeval *tv, struct timezone *tz)
++{
++	__u64 sec, nsec;
++
++	if (!tv || tz || read_clock(CLOCK_REALTIME, &sec, &nsec))
++		return fallback(__NR_gettimeofday, (long)tv, (long)tz);
++	tv->tv_sec = sec;
++	tv->tv_usec = (__u32)nsec / 1000;
++	return 0;
++}
++
++/* Rarely called, but libcs look all three up together. */
++int __kernel_clock_getres(int clock, struct __kernel_timespec *ts)
++{
++	return fallback(__NR_clock_getres, clock, (long)ts);
++}
+--- /dev/null
++++ b/arch/arm64/um/vdso/vclock.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __UM_ARM64_VCLOCK_H
++#define __UM_ARM64_VCLOCK_H
++
++#include <linux/types.h>
++
++/* Shared with every guest process, read-only, one page below the vDSO. */
++struct um_vclock {
++	__u32 seq;		/* odd while the kernel is updating */
++	__u32 valid;		/* zero sends every clock to the syscall */
++	__u32 mult;
++	__u32 shift;
++	__u64 cycle_last;	/* raw counter value at the last update */
++	__u64 max_cycles;	/* beyond this the phone may have slept */
++	__u64 real_sec, real_nsec;	/* *_nsec are shifted left by shift */
++	__u64 mono_sec, mono_nsec;
++	__u64 boot_sec, boot_nsec;
++	__u64 real_coarse_sec, real_coarse_nsec;	/* not shifted */
++	__u64 mono_coarse_sec, mono_coarse_nsec;
++};
++
++static __always_inline __u64 um_counter(void)
++{
++	__u64 val;
++
++	/* Without the barrier the counter can be read ahead of the seqcount. */
++	asm volatile("isb\n\tmrs %0, cntvct_el0" : "=r" (val) : : "memory");
++	return val;
++}
++
++#endif
+--- a/arch/arm64/um/vdso/vdso.lds.S
++++ b/arch/arm64/um/vdso/vdso.lds.S
+@@ -21,6 +21,7 @@
+ 	 * so everything must fit below PAGE_SIZE. PAGE_SIZE, not 4096: on a
+ 	 * 16K-page host the guest's page size is 16K too.
+ 	 */
++	PROVIDE_HIDDEN(um_vvar = . - PAGE_SIZE);
+ 	. = SIZEOF_HEADERS;
+ 
+ 	.hash		: { *(.hash) }			:text
+@@ -63,6 +64,9 @@
+ 	LINUX_2.6.39 {
+ 	global:
+ 		__kernel_rt_sigreturn;
++		__kernel_clock_gettime;
++		__kernel_clock_getres;
++		__kernel_gettimeofday;
+ 	local: *;
+ 	};
+ }
+--- a/arch/arm64/um/vdso/vma.c
++++ b/arch/arm64/um/vdso/vma.c
+@@ -14,11 +14,21 @@
+ #include <linux/binfmts.h>
+ #include <asm/page.h>
+ #include <asm/elf.h>
++#include <linux/clocksource.h>
++#include <linux/pvclock_gtod.h>
++#include <linux/timekeeper_internal.h>
++#include <linux/math64.h>
++#include <linux/spinlock.h>
++#include <os.h>
++#include <timetravel.h>
++#include <skas.h>
++#include "vclock.h"
+ 
+ #include "vdso-offsets.h"
+ 
+ unsigned long um_vdso_addr;
+ static struct page *um_vdso;
++static struct page *um_vvar;
+ 
+ extern unsigned long task_size;
+ extern char vdso_start[], vdso_end[];
+@@ -49,10 +59,151 @@
+ 
+ 	copy_page(page_address(um_vdso), vdso_start);
+ 
++	um_vvar = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	if (!um_vvar)
++		panic("Cannot allocate vdso data\n");
++
+ 	return 0;
+ }
+ subsys_initcall(init_vdso);
+ 
++/*
++ * The counter runs while the host is suspended, but CLOCK_MONOTONIC must not,
++ * and UML's timers follow the host's CLOCK_MONOTONIC. A suspend shows up as a
++ * gap between reads, so ask the host how long it slept only after a gap. The
++ * vDSO applies the same limit and leaves longer gaps to the system call.
++ */
++static DEFINE_RAW_SPINLOCK(suspend_lock);
++static u64 suspend_cycles, host_slept, last_read, max_gap;
++static unsigned long counter_freq;
++
++static u64 host_slept_cycles(void)
++{
++	return mul_u64_u32_div(os_suspended_nsecs(), counter_freq, NSEC_PER_SEC);
++}
++
++static u64 counter_after_gap(void)
++{
++	/* The host clocks are read separately; ignore differences this small. */
++	const u64 jitter = counter_freq / 100;
++	unsigned long flags;
++	u64 slept, now;
++
++	raw_spin_lock_irqsave(&suspend_lock, flags);
++	/* The host can suspend in here too, so bracket the counter read. */
++	do {
++		slept = host_slept_cycles();
++		now = um_counter();
++	} while (host_slept_cycles() > slept + jitter);
++
++	if (slept > host_slept + jitter) {
++		/*
++		 * Suspends too short to notice were already counted as time
++		 * passing. Taking them back would make the clock step back.
++		 * last_read can trail the newest value handed out by a quarter
++		 * of max_gap for kernel reads, plus half for vDSO reads.
++		 */
++		u64 handed_out = last_read + max_gap / 4 * 3;
++
++		if (now > handed_out)
++			WRITE_ONCE(suspend_cycles, suspend_cycles +
++				   min(slept - host_slept, now - handed_out));
++		host_slept = slept;
++	}
++	/* Pairs with counter_read(): a new last_read implies the new offset. */
++	smp_store_release(&last_read, now);
++	now -= suspend_cycles;
++	raw_spin_unlock_irqrestore(&suspend_lock, flags);
++
++	return now;
++}
++
++static u64 counter_read(struct clocksource *cs)
++{
++	u64 last = smp_load_acquire(&last_read);
++	u64 slept = READ_ONCE(suspend_cycles);
++	u64 now = um_counter();
++
++	if ((s64)(now - last) > (s64)max_gap)
++		return counter_after_gap();
++	/* Don't replace a newer value from another CPU. */
++	if ((s64)(now - last) > (s64)(max_gap / 4))
++		cmpxchg_release(&last_read, last, now);
++	return now - slept;
++}
++
++static struct clocksource counter_clocksource = {
++	.name	= "arm64-counter",
++	.rating	= 350,
++	.read	= counter_read,
++	.mask	= CLOCKSOURCE_MASK(64),
++	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
++};
++
++static void set_shifted(u64 *sec, u64 *nsec, u64 s, u64 n, u32 shift)
++{
++	while (n >= (u64)NSEC_PER_SEC << shift) {
++		n -= (u64)NSEC_PER_SEC << shift;
++		s++;
++	}
++	*sec = s;
++	*nsec = n;
++}
++
++/* Called with the timekeeper lock held, so there is only one writer. */
++static int update_vclock(struct notifier_block *nb, unsigned long was_set, void *priv)
++{
++	struct um_vclock *v = page_address(um_vvar);
++	struct timekeeper *tk = priv;
++	struct tk_read_base *base = &tk->tkr_mono;
++	u32 shift = base->shift;
++
++	WRITE_ONCE(v->seq, v->seq + 1);
++	smp_wmb();
++
++	v->valid = base->clock == &counter_clocksource;
++	v->mult = base->mult;
++	v->shift = shift;
++	v->cycle_last = base->cycle_last + READ_ONCE(suspend_cycles);
++	v->max_cycles = max_gap / 2;
++	v->real_sec = tk->xtime_sec;
++	v->real_nsec = base->xtime_nsec;
++	set_shifted(&v->mono_sec, &v->mono_nsec,
++		    tk->xtime_sec + tk->wall_to_monotonic.tv_sec,
++		    base->xtime_nsec + ((u64)tk->wall_to_monotonic.tv_nsec << shift), shift);
++	set_shifted(&v->boot_sec, &v->boot_nsec,
++		    v->mono_sec + tk->monotonic_to_boot.tv_sec,
++		    v->mono_nsec + ((u64)tk->monotonic_to_boot.tv_nsec << shift), shift);
++	v->real_coarse_sec = tk->xtime_sec;
++	v->real_coarse_nsec = tk->coarse_nsec;
++	set_shifted(&v->mono_coarse_sec, &v->mono_coarse_nsec,
++		    tk->xtime_sec + tk->wall_to_monotonic.tv_sec,
++		    (u64)tk->coarse_nsec + tk->wall_to_monotonic.tv_nsec, 0);
++
++	smp_wmb();
++	WRITE_ONCE(v->seq, v->seq + 1);
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block vclock_notifier = {
++	.notifier_call = update_vclock,
++};
++
++static int __init init_vclock(void)
++{
++	/* Simulated time must not follow the host's counter. */
++	if (!have_stub_cycles || time_travel_mode != TT_MODE_OFF)
++		return 0;
++
++	asm volatile("mrs %0, cntfrq_el0" : "=r" (counter_freq));
++	max_gap = counter_freq / 10;
++	counter_after_gap();
++	pvclock_gtod_register_notifier(&vclock_notifier);
++	return clocksource_register_hz(&counter_clocksource, counter_freq);
++}
++device_initcall(init_vclock);
++
+ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
+ {
+ 	struct vm_area_struct *vma;
+@@ -61,15 +212,25 @@
+ 		.name = "[vdso]",
+ 		.pages = &um_vdso,
+ 	};
++	static struct vm_special_mapping vvar_mapping = {
++		.name = "[vvar]",
++		.pages = &um_vvar,
++	};
+ 
+ 	if (mmap_write_lock_killable(mm))
+ 		return -EINTR;
+ 
++	vma = _install_special_mapping(mm, um_vdso_addr - PAGE_SIZE, PAGE_SIZE,
++				       VM_READ | VM_MAYREAD, &vvar_mapping);
++	if (IS_ERR(vma))
++		goto out;
++
+ 	vma = _install_special_mapping(mm, um_vdso_addr, PAGE_SIZE,
+ 				       VM_READ | VM_EXEC |
+ 				       VM_MAYREAD | VM_MAYWRITE | VM_MAYEXEC,
+ 				       &vdso_mapping);
+ 
++out:
+ 	mmap_write_unlock(mm);
+ 
+ 	return IS_ERR(vma) ? PTR_ERR(vma) : 0;
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -276,6 +276,7 @@
+ extern void os_timer_disable(int cpu);
+ extern long long os_persistent_clock_emulation(void);
+ extern long long os_nsecs(void);
++extern unsigned long long os_suspended_nsecs(void);
+ 
+ /* skas/mem.c */
+ int syscall_stub_flush(struct mm_id *mm_idp);
+--- a/arch/um/os-Linux/time.c
++++ b/arch/um/os-Linux/time.c
+@@ -108,6 +108,23 @@
+ 	return timespec_to_ns(&ts);
+ }
+ 
++/* Total time the host has spent suspended since it booted. */
++unsigned long long os_suspended_nsecs(void)
++{
++	struct timespec before, boot, after;
++	int tries = 10;
++
++	/* Being preempted between the reads must not look like a suspend. */
++	do {
++		clock_gettime(CLOCK_MONOTONIC, &before);
++		clock_gettime(CLOCK_BOOTTIME, &boot);
++		clock_gettime(CLOCK_MONOTONIC, &after);
++	} while (timespec_to_ns(&after) - timespec_to_ns(&before) > 1000000 && --tries);
++
++	/* If it never settles this is too small, which is the safe direction. */
++	return timespec_to_ns(&boot) - timespec_to_ns(&after);
++}
++
+ static __thread int wake_signals;
+ 
+ void os_idle_prepare(void)

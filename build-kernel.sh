@@ -36,7 +36,9 @@ if [[ ! -f .patched ]]; then
     if [[ ${1:-} == --check-patches ]]; then
         for path in arch/um/os-Linux/skas/process.c arch/um/os-Linux/main.c arch/um/drivers/vector_kern.c \
                     arch/arm64/um/Kconfig arch/um/drivers/Makefile arch/um/os-Linux/mem.c \
-                    arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h; do
+                    arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h \
+                    arch/arm64/um/vdso/Makefile arch/arm64/um/vdso/vdso.lds.S arch/arm64/um/vdso/vma.c \
+                    arch/um/include/shared/os.h arch/um/os-Linux/time.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -60,6 +62,10 @@ fi
 if [[ ! -f .cache-fault-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-cache-fault.patch"
     touch .cache-fault-patched
+fi
+if [[ ! -f .clock-patched ]]; then
+    patch --batch --forward -d linux -p1 < "$base/android/uml-clock.patch"
+    touch .clock-patched
 fi
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
 if [[ ${1:-} == --check-patches ]]; then

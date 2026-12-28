@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -47,6 +48,10 @@ static void benchmark_traps(void) {
     enum { PAGES = 4096, SWITCHES = 4000, FORKS = 100 };
     size_t size = PAGES * 4096UL;
     for (int round = 0; round < 3; ++round) {
+        long long clock = now_ns();
+        for (int i = 0; i < 20000; ++i) now_ns();
+        report("clock_gettime", clock, 20000);
+
         char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return;
         long long start = now_ns();
@@ -168,6 +173,63 @@ static int probe_jit(void) {
     return status[0] != 0 || !WIFSIGNALED(status[1]) || WTERMSIG(status[1]) != SIGSEGV;
 }
 
+static long long clock_ns(int clock, int raw) {
+    struct timespec t = {0};
+    if (raw ? syscall(SYS_clock_gettime, clock, &t) : clock_gettime(clock, &t)) return -1;
+    return t.tv_nsec < 0 || t.tv_nsec >= 1000000000 ? -1 : t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+/* Fast clock reads must land between two system call reads of the same clock. */
+static int check_clocks(int rounds) {
+    static const int clocks[] = {CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_BOOTTIME,
+                                 CLOCK_REALTIME_COARSE, CLOCK_MONOTONIC_COARSE,
+                                 CLOCK_MONOTONIC_RAW, CLOCK_PROCESS_CPUTIME_ID};
+    for (int i = 0; i < rounds; ++i) {
+        for (size_t c = 0; c < sizeof(clocks) / sizeof(*clocks); ++c) {
+            long long before = clock_ns(clocks[c], 1), fast = clock_ns(clocks[c], 0);
+            long long again = clock_ns(clocks[c], 0), after = clock_ns(clocks[c], 1);
+            if (before < 0 || fast < before || again < fast || after < again) {
+                printf("probe: clock %d: %lld %lld %lld %lld\n",
+                       clocks[c], before, fast, again, after);
+                return 1;
+            }
+        }
+        struct timeval tv;
+        long long before = clock_ns(CLOCK_REALTIME, 1) / 1000;
+        if (gettimeofday(&tv, NULL)) return 1;
+        long long now = tv.tv_sec * 1000000LL + tv.tv_usec;
+        if (now < before || now > clock_ns(CLOCK_REALTIME, 1) / 1000) return 1;
+    }
+    return 0;
+}
+
+static int probe_clocks(void) {
+    int status, failed = 0;
+    long long previous = 0;
+    /* A fast read must not enter the kernel, so many fit in a short time. */
+    long long start = now_ns();
+    for (int i = 0; i < 100000; ++i) {
+        long long t = now_ns();
+        failed |= t < previous;
+        previous = t;
+    }
+    printf("probe: clock read %lld ns\n", (now_ns() - start) / 100000);
+    failed |= (now_ns() - start) / 100000 > 1500;
+    pid_t pids[4];
+    for (int i = 0; i < 4; ++i)
+        if (!(pids[i] = fork())) _exit(check_clocks(3000));
+    usleep(20000);
+    failed |= check_clocks(200);
+    for (int i = 0; i < 4; ++i)
+        failed |= waitpid(pids[i], &status, 0) != pids[i] || status;
+    struct timespec set = {.tv_sec = 2000000000};
+    failed |= clock_settime(CLOCK_REALTIME, &set) || clock_ns(CLOCK_REALTIME, 0) / 1000000000 != 2000000000;
+    failed |= check_clocks(500);
+    sleep(3); /* idle, with the timer tick stopped */
+    failed |= check_clocks(500);
+    return failed;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
@@ -191,6 +253,8 @@ int main(int argc, char **argv) {
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--jit"))
             printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--clock"))
+            printf("probe: clock %s\n", probe_clocks() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--shm"))
             printf("probe: display %s\n", probe_display() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bench")) {

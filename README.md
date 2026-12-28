@@ -274,6 +274,9 @@ path containing another matching kernel and stub to test those instead.
   of the shared frame in the host without starting Android.
 - `bash probe.sh --jit`: writes code as ART's JIT does, flushes and runs it
   through a read/execute mapping, and checks that real writes still fault.
+- `bash probe.sh --clock`: checks that clock reads stay in the guest process,
+  agree with system calls while other processes read them, and stay correct
+  after setting the time and after idling.
 - `bash probe.sh --bench`: compare integer arithmetic, raw `getpid` calls,
   page faults, pipe round trips and process creation
   in the same executable natively and under UML. CPU clock changes affect
