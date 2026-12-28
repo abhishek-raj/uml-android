@@ -10,8 +10,8 @@ rm -rf "$out"/{classes,dex,apk,guest}
 mkdir -p "$out"/{classes,dex,guest,setup} "$out"/apk/{assets/guest,lib/arm64-v8a} "$out"/check/dev
 lib=$out/apk/lib/arm64-v8a
 
-if ! grep -aq 'uml_input_fd=' build/binder/libvmlinux.so; then
-    echo "Rebuild the UML kernel with bash build-kernel.sh for shared input." >&2
+if ! grep -aq 'uml_ready_fd=' build/binder/libvmlinux.so; then
+    echo "Rebuild the UML kernel with bash build-kernel.sh for event-driven display." >&2
     exit 1
 fi
 install -m755 build/binder/libvmlinux.so build/binder/libuml-stub.so "$lib/"

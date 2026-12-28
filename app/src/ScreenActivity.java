@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -15,11 +16,12 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
+import java.io.IOException;
+
 /** The guest's screen. Closing it leaves the guest running. */
 public final class ScreenActivity extends Activity implements SurfaceHolder.Callback {
     private Guest guest;
     private Thread renderer;
-    private volatile boolean drawing;
     private int pointer = -1;
     private final Guest.Listener listener = () -> runOnUiThread(() -> {
         if (guest.state() == Guest.State.STOPPED) finish();
@@ -98,15 +100,13 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
         Surface surface = holder.getSurface();
-        drawing = true;
-        guest.redraw();
         renderer = new Thread(() -> {
-            while (drawing) {
-                try {
-                    if (!guest.present(surface)) Thread.sleep(4);
-                } catch (InterruptedException e) {
-                    return;
-                }
+            try {
+                guest.render(surface);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (IOException e) {
+                Log.e("UmlGuest", "Display stopped", e);
             }
         }, "uml-screen");
         renderer.start();
@@ -115,7 +115,8 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        drawing = false;
+        renderer.interrupt();
+        guest.wakeRenderer();
         // Don't leave the guest holding a finger down.
         if (pointer != -1) guest.input("cancel");
         pointer = -1;

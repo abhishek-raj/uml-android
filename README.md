@@ -139,6 +139,13 @@ adb logcat -s UmlGuest
 
 ## How frames reach the screen
 
+The standalone app uses three shared frame buffers. UML draws into one, the
+app holds one for display (including after a surface is recreated), and the
+middle slot holds the newest submission. An `eventfd` wakes the renderer when
+a frame becomes available. If the app falls behind, newer frames replace
+unread ones instead of queuing them. This costs about 3 MiB extra per guest.
+The Termux viewers still use the single-frame request protocol.
+
 ReDroid's display driver never combines the guest's layers, such as an app and
 its status bar. `android/hwcomposer_uml.c` wraps that driver, copies or blends
 simple full-width layers itself and writes each frame to `/dev/uml-display`.
@@ -343,6 +350,8 @@ path containing another matching kernel and stub to test those instead.
   queue wraparound, move coalescing and waking a blocked guest reader.
 - `bash probe.sh --jit`: writes code as ART's JIT does, flushes and runs it
   through a read/execute mapping, and checks that real writes still fault.
+- `bash probe.sh --events`: checks the app's frame notifications, idle waits,
+  latest-frame delivery and preservation of the displayed buffer.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,
   agree with system calls while other processes read them, and stay correct
   after setting the time and after idling.

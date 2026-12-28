@@ -32,8 +32,8 @@ clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
 disk=()
 args=()
 launcher=()
-if [[ ${1:-} == --shm ]]; then
-    args=(-- --shm)
+if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
+    args=(-- "$1")
     launcher=(python3 -B ../android/probe_display.py)
 fi
 if [[ ${1:-} == --jit || ${1:-} == --clock ]]; then args=(-- "$1"); fi
@@ -61,6 +61,7 @@ if [[ ${1:-} == --shm ]]; then
     grep -q 'probe: display PASS' boot.log
     grep -q 'probe: input PASS' boot.log
 fi
+if [[ ${1:-} == --events ]]; then grep -q 'probe: events PASS' boot.log; fi
 if [[ ${1:-} == --jit ]]; then grep -q 'probe: JIT PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
 if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi

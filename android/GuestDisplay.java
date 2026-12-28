@@ -176,6 +176,10 @@ public final class GuestDisplay {
         if (device.exists()) {
             byte[] packet = new byte[64];
             try (FileInputStream stream = new FileInputStream(device)) {
+                // The app can render during boot, but must not send touches before HOME.
+                try (FileOutputStream log = new FileOutputStream("/dev/kmsg")) {
+                    log.write("uml-android: viewer connected\n".getBytes());
+                }
                 for (int n; (n = stream.read(packet)) > 0;) {
                     try {
                         dispatch(new String(packet, 0, n).split(" "));
@@ -254,7 +258,10 @@ public final class GuestDisplay {
         while (true) {
             // Drain frames already queued before the listener was installed. If the
             // last image is pending, a viewer may reconnect without a new frame.
-            if (!first) available.tryAcquire(ready ? 100 : 1000, TimeUnit.MILLISECONDS);
+            if (!first) {
+                if (request[0] == 2 && !ready) available.acquire();
+                else available.tryAcquire(ready ? 100 : 1000, TimeUnit.MILLISECONDS);
+            }
             first = false;
             try (Image image = reader.acquireLatestImage()) {
                 if (image != null) {
@@ -280,7 +287,7 @@ public final class GuestDisplay {
             boolean resend = !ready && published != null && shared == null
                     && ACTIVE.exists() && raw != RAW.isFile();
             boolean requested = (ready || resend) && (shared == null ? ACTIVE.delete()
-                    : Os.read(shared, request, 0, 1) == 1 && request[0] == 1);
+                    : request[0] == 2 || (Os.read(shared, request, 0, 1) == 1 && request[0] != 0));
             if (requested) {
                 long before = System.nanoTime();
                 raw = shared != null || RAW.isFile();

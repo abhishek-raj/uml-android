@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* UML guest endpoint for a single host-owned, RAM-backed RGBA frame. */
+/* UML guest endpoint for host-owned, RAM-backed RGBA frames. */
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/miscdevice.h>
@@ -10,7 +10,7 @@
 #include <os.h>
 #include "uml_mailbox.h"
 
-#define FRAME_SIZE (480 * 800 * 4)
+#define FRAME_SIZE UML_FRAME_SIZE
 #define HEADER_SIZE UML_HEADER
 #define REQUESTED 1
 #define READY 2
@@ -19,9 +19,23 @@ static int display_fd __initdata = -1;
 static u8 *shared;
 static DEFINE_MUTEX(producer);
 static int input_fd = -1;
+static int ready_fd = -1;
+static unsigned int back = UML_BACK;
 static DECLARE_WAIT_QUEUE_HEAD(input_wait);
 static DEFINE_MUTEX(consumer);
 static_assert(sizeof(struct uml_mailbox) <= UML_HEADER);
+
+static int __init ready_setup(char *arg, int *add)
+{
+	*add = 0;
+	if (kstrtoint(arg, 10, &ready_fd) || ready_fd < 3) {
+		ready_fd = -1;
+		return -EINVAL;
+	}
+	return 0;
+}
+__uml_setup("uml_ready_fd=", ready_setup,
+"uml_ready_fd=<frame eventfd for triple-buffered display>\n\n");
 
 static int __init input_setup(char *arg, int *add)
 {
@@ -107,7 +121,8 @@ __uml_setup("uml_display_fd=", display_setup,
 static ssize_t display_read(struct file *file, char __user *buf,
 			    size_t count, loff_t *pos)
 {
-	u8 requested = smp_load_acquire(shared) == REQUESTED;
+	/* 2 means that a back buffer is always available; no host request needed. */
+	u8 requested = ready_fd >= 0 ? 2 : smp_load_acquire(shared) == REQUESTED;
 
 	if (!count)
 		return 0;
@@ -120,6 +135,28 @@ static ssize_t display_write(struct file *file, const char __user *buf,
 	if (count != FRAME_SIZE)
 		return -EINVAL;
 	guard(mutex)(&producer);
+	if (ready_fd >= 0) {
+		struct uml_mailbox *box = (void *)shared;
+		unsigned int old;
+		u64 one = 1;
+		int n;
+
+		if (copy_from_user(shared + HEADER_SIZE + back * FRAME_SIZE, buf, FRAME_SIZE))
+			return -EFAULT;
+		/* Publish the latest frame, reclaiming only a slot the host isn't reading. */
+		old = xchg(&box->middle, back | UML_DIRTY);
+		back = old & ~UML_DIRTY;
+		if (WARN_ON_ONCE(back >= 3))
+			back = UML_BACK;
+		if (!(old & UML_DIRTY)) {
+			do {
+				n = os_write_file(ready_fd, &one, sizeof(one));
+			} while (n == -EINTR);
+			if (n != sizeof(one) && n != -EAGAIN)
+				return -EIO;
+		}
+		return FRAME_SIZE;
+	}
 	if (smp_load_acquire(shared) != REQUESTED)
 		return -EAGAIN;
 	if (copy_from_user(shared + HEADER_SIZE, buf, FRAME_SIZE))
@@ -145,11 +182,12 @@ static struct miscdevice display_dev = {
 static int __init display_init(void)
 {
 	struct uml_stat st;
+	size_t size = ready_fd >= 0 ? UML_VIDEO_SIZE : HEADER_SIZE + FRAME_SIZE;
 	int err;
 
 	if (display_fd < 0)
 		return 0;
-	if (os_stat_fd(display_fd, &st) || st.ust_size != HEADER_SIZE + FRAME_SIZE)
+	if (os_stat_fd(display_fd, &st) || st.ust_size != size)
 		return -EINVAL;
 	shared = os_mmap_rw_shared(display_fd, st.ust_size);
 	os_close_file(display_fd);

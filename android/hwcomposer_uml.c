@@ -68,14 +68,18 @@ static int (*original_set)(struct composer *, size_t, struct contents **);
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static uint32_t staging[WIDTH * HEIGHT];
-static int pending;
+static int pending, streaming;
 static int display = -1;
 
 /* Sends the pending frame if the host has asked for one. */
 static void publish(void) {
     char requested = 0;
-    if (!pending || read(display, &requested, 1) != 1 || !requested) return;
-    if (write(display, staging, FRAME_SIZE) == FRAME_SIZE) pending = 0;
+    if (!pending || (!streaming && (read(display, &requested, 1) != 1 || !requested))) return;
+    ssize_t written;
+    do {
+        written = write(display, staging, FRAME_SIZE);
+    } while (written < 0 && errno == EINTR);
+    if (written == FRAME_SIZE) pending = 0;
     else if (errno != EAGAIN) {
         LOG("cannot send a frame: %s", strerror(errno));
         pending = 0;
@@ -166,7 +170,12 @@ static int compose(const struct contents *screen) {
         else if (l->type == OVERLAY) ++overlays;
         if (l->acquire_fence >= 0 && (l->type == OVERLAY || l->type == FRAMEBUFFER_TARGET)) {
             struct pollfd fence = {.fd = l->acquire_fence, .events = POLLIN};
-            while (poll(&fence, 1, 3000) < 0 && errno == EINTR);
+            int result;
+            do {
+                result = poll(&fence, 1, 3000);
+            } while (result < 0 && errno == EINTR);
+            if (result != 1 || !(fence.revents & POLLIN) || (fence.revents & (POLLERR | POLLNVAL)))
+                return 0;
         }
     }
     if (!overlays) {
@@ -210,12 +219,17 @@ static int open_composer(const struct module *self, const char *name, void **dev
     }
     pthread_t thread;
     display = open("/dev/uml-display", O_RDWR | O_CLOEXEC);
-    if (display < 0) LOG("cannot open the shared display: %s", strerror(errno));
-    else if ((status = pthread_create(&thread, NULL, sender, NULL))) {
+    if (display < 0) {
+        LOG("cannot open the shared display: %s", strerror(errno));
+        return 0;
+    }
+    char mode;
+    streaming = read(display, &mode, 1) == 1 && mode == 2;
+    if (!streaming && (status = pthread_create(&thread, NULL, sender, NULL))) {
         LOG("cannot start: %s", strerror(status));
         close(display); /* GuestDisplay mirrors the screen if this isn't open */
     } else {
-        pthread_detach(thread);
+        if (!streaming) pthread_detach(thread);
         original_set = composer->set;
         composer->set = set;
         composer->prepare = prepare;

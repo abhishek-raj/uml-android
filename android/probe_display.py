@@ -1,12 +1,68 @@
 """Check a real UML guest write against the monitor's shared-memory reader."""
+import mmap
 import os
+import select
 import socket
 import struct
 import subprocess
 import sys
 import time
 
-from framebuffer import Framebuffer
+from framebuffer import Framebuffer, HEADER, SIZE, create_fd
+
+
+def check_events(command):
+    frame = SIZE - HEADER
+    fd = create_fd()
+    ready = os.eventfd(0, os.EFD_NONBLOCK)
+    host, guest = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    os.ftruncate(fd, HEADER + 3 * frame)
+    separator = command.index("--")
+    command[separator:separator] = [
+        f"uml_display_fd={fd}", f"uml_ready_fd={ready}", f"uml_input_fd={guest.fileno()}"]
+    front = 1
+    with host, guest, mmap.mmap(fd, HEADER + 3 * frame) as memory, subprocess.Popen(
+            command, pass_fds=(fd, ready, guest.fileno()), stdout=subprocess.PIPE,
+            env={**os.environ, "UML_RAM_MEMFD": "1"}) as process:
+        # Swap only while the producer is blocked for input or has exited.
+        def take(latest):
+            nonlocal front
+            if not select.select([ready], [], [], 1)[0] or os.eventfd_read(ready) != 1:
+                raise SystemExit("Missing or duplicate frame signal")
+            middle = struct.unpack_from("=I", memory)[0]
+            if middle not in (4, 5, 6) or middle - 4 == front:
+                raise SystemExit("Invalid frame slot")
+            struct.pack_into("=I", memory, 0, front)
+            front = middle - 4
+            start = HEADER + front * frame
+            if memory[start:start + frame] != bytes([latest]) * frame:
+                raise SystemExit("Expected latest complete frame")
+
+        sent = 0
+        for line in process.stdout:
+            print(line.decode(errors="replace").rstrip())
+            if not line.startswith(b"probe: sent "):
+                continue
+            if sent and memory[HEADER + front * frame:HEADER + (front + 1) * frame] != b"\x01" * frame:
+                raise SystemExit("Producer overwrote the displayed frame")
+            take(int(line.split()[-1]))
+            if select.select([ready], [], [], .05)[0]:
+                raise SystemExit("Idle display signalled")
+            struct.pack_into("56s", memory, 72 + sent * 56, b"HOME")
+            sent += 1
+            struct.pack_into("=I", memory, 64, sent)
+            host.sendall(b"i")
+        if process.wait() or sent != 2:
+            raise SystemExit("Event probe failed")
+        take(5)
+    os.close(ready)
+    os.close(fd)
+    print("probe: event readback PASS")
+
+
+if sys.argv[-1] == "--events":
+    check_events(sys.argv[1:])
+    sys.exit()
 
 
 display = Framebuffer()

@@ -165,6 +165,26 @@ static int probe_input(void) {
     return 0;
 }
 
+static int probe_events(void) {
+    static unsigned char pixels[480 * 800 * 4];
+    int video = open("/dev/uml-display", O_RDWR | O_CLOEXEC);
+    int input = open("/dev/uml-input", O_RDONLY | O_CLOEXEC);
+    unsigned char mode;
+    char key[64];
+    if (video < 0 || input < 0 || read(video, &mode, 1) != 1 || mode != 2) return 1;
+    for (int i = 1; i <= 5; ++i) {
+        memset(pixels, i, sizeof(pixels));
+        if (write(video, pixels, sizeof(pixels)) != sizeof(pixels)) return 1;
+        if (i == 1 || i == 4) {
+            printf("probe: sent %d\n", i);
+            if (read(input, key, sizeof(key)) != 4 || memcmp(key, "HOME", 4)) return 1;
+        }
+    }
+    close(video);
+    close(input);
+    return 0;
+}
+
 /* Like ART: write through one mapping, flush and run through a read/execute one. */
 static void jit_child(int write_to_code) {
     static const uint32_t code[] = {0x52800540, 0xd65f03c0}; /* mov w0, #42; ret */
@@ -416,6 +436,8 @@ int main(int argc, char **argv) {
             printf("probe: display %s\n", probe_display() ? "FAIL" : "PASS");
             printf("probe: input %s\n", probe_input() ? "FAIL" : "PASS");
         }
+        if (argc >= 2 && !strcmp(argv[1], "--events"))
+            printf("probe: events %s\n", probe_events() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bench")) {
             struct sysinfo s;
             if (!sysinfo(&s))

@@ -6,13 +6,13 @@
 #include <jni.h>
 #include <sched.h>
 #include <signal.h>
-#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -211,7 +211,7 @@ failed:
 }
 
 /* The mailbox shared with the guest's /dev/uml-display driver. */
-enum { WIDTH = 480, HEIGHT = 800, HEADER = UML_HEADER, IDLE = 0, REQUESTED = 1, READY = 2, DRAWN = 1 /* offset */ };
+enum { WIDTH = 480, HEIGHT = 800 };
 
 JAVA(void, input)(JNIEnv *env, jclass c, jlong frame, jint fd, jstring command) {
     (void)c;
@@ -237,32 +237,52 @@ JAVA(void, input)(JNIEnv *env, jclass c, jlong frame, jint fd, jstring command) 
     if (n < 0 && errno != EAGAIN) fail(env, "Input notification");
 }
 
+JAVA(jint, frameSignal)(JNIEnv *env, jclass c) {
+    (void)c;
+    int fd = eventfd(0, EFD_CLOEXEC);
+    if (fd < 0) fail(env, "Frame eventfd");
+    return fd;
+}
+
+JAVA(void, wake)(JNIEnv *env, jclass c, jint fd) {
+    (void)env; (void)c;
+    while (eventfd_write(fd, 1) < 0 && errno == EINTR) {}
+}
+
+JAVA(void, awaitFrame)(JNIEnv *env, jclass c, jint fd) {
+    (void)c;
+    eventfd_t count;
+    while (eventfd_read(fd, &count) < 0) {
+        if (errno == EINTR) continue;
+        fail(env, "Frame notification");
+        return;
+    }
+}
+
 JAVA(jlong, map)(JNIEnv *env, jclass c, jint fd) {
     (void)c;
-    void *p = mmap(NULL, HEADER + WIDTH * HEIGHT * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    struct uml_mailbox *p = mmap(NULL, UML_VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) {
         fail(env, "mmap");
         return 0;
     }
+    p->front = UML_FRONT;
     return (jlong)p;
 }
 
 JAVA(void, unmap)(JNIEnv *env, jclass c, jlong frame) {
     (void)env; (void)c;
-    munmap((void *)frame, HEADER + WIDTH * HEIGHT * 4);
+    munmap((void *)frame, UML_VIDEO_SIZE);
 }
 
-/*
- * Draws the finished frame, if there is one, and asks for the next. A new surface
- * can show the last frame "again". That leaves the state alone, because the guest
- * may be writing the next frame, which then follows as usual.
- */
+/* Keep the front slot until the next exchange, even across surface recreation. */
 JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jboolean again) {
     (void)c;
-    _Atomic uint8_t *state = (_Atomic uint8_t *)frame;
-    uint8_t now = atomic_load_explicit(state, memory_order_acquire);
-    if (now == IDLE) atomic_store_explicit(state, REQUESTED, memory_order_release);
-    if (now != READY && !(again && ((uint8_t *)frame)[DRAWN])) return JNI_FALSE;
+    struct uml_mailbox *box = (void *)frame;
+    if (__atomic_load_n(&box->middle, __ATOMIC_ACQUIRE) & UML_DIRTY)
+        box->front = __atomic_exchange_n(&box->middle, box->front & ~UML_DIRTY, __ATOMIC_ACQ_REL);
+    else if (!again || !(box->front & UML_DIRTY))
+        return JNI_TRUE; // nothing to retry
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
     ANativeWindow_Buffer buffer;
     if (!window) return JNI_FALSE;
@@ -270,15 +290,14 @@ JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jbo
     if (!ANativeWindow_lock(window, &buffer, NULL)) {
         if (buffer.width == WIDTH && buffer.height == HEIGHT &&
             (buffer.format == WINDOW_FORMAT_RGBA_8888 || buffer.format == WINDOW_FORMAT_RGBX_8888)) {
-            const uint8_t *from = (const uint8_t *)frame + HEADER;
+            const uint8_t *from = (const uint8_t *)frame + UML_HEADER +
+                    (box->front & ~UML_DIRTY) * UML_FRAME_SIZE;
             for (int y = 0; y < HEIGHT; ++y)
                 memcpy((uint8_t *)buffer.bits + y * buffer.stride * 4UL, from + y * WIDTH * 4UL, WIDTH * 4);
             drawn = JNI_TRUE;
         }
-        ANativeWindow_unlockAndPost(window);
+        if (ANativeWindow_unlockAndPost(window)) drawn = JNI_FALSE;
     }
     ANativeWindow_release(window);
-    if (drawn) ((uint8_t *)frame)[DRAWN] = 1;
-    if (drawn && now == READY) atomic_store_explicit(state, REQUESTED, memory_order_release);
     return drawn;
 }

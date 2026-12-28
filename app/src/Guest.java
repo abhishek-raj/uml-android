@@ -3,6 +3,7 @@ package dev.rajab.umlapp;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -34,7 +35,7 @@ final class Guest {
 
     static final int WIDTH = 480, HEIGHT = 800;
     private static final String TAG = "UmlGuest";
-    private static final int FRAME_FD_SIZE = 4096 + WIDTH * HEIGHT * 4;
+    private static final int FRAME_FD_SIZE = 4096 + 3 * WIDTH * HEIGHT * 4;
     private static Guest instance;
 
     static synchronized Guest get(Context context) {
@@ -55,6 +56,9 @@ final class Guest {
     private volatile boolean mounted, booted, stopRequested;
     private volatile Thread worker;
     private long frame;
+    private int signal = -1;
+    private long generation;
+    private boolean rendering;
 
     private Guest(Context context) {
         this.context = context;
@@ -154,6 +158,8 @@ final class Guest {
             frameFd = Native.memfd("uml-display", FRAME_FD_SIZE);
             synchronized (frameLock) {
                 frame = Native.map(frameFd);
+                signal = Native.frameSignal();
+                frameLock.notifyAll();
             }
             input = Native.pair();
             network = Native.pair();
@@ -176,9 +182,9 @@ final class Guest {
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
                     "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "uml_input_fd=" + input[1],
-                    "uml_display_fd=" + frameFd,
+                    "uml_display_fd=" + frameFd, "uml_ready_fd=" + signal,
                     "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"), init,
-                    input[1], frameFd, network[0]);
+                    input[1], frameFd, signal, network[0]);
             Native.close(input[1]);
             input[1] = -1;
             synchronized (inputLock) {
@@ -219,6 +225,12 @@ final class Guest {
             } catch (ErrnoException ignored) {}
             if (network != null) for (int fd : network) if (fd >= 0) Native.close(fd);
             synchronized (frameLock) {
+                if (signal >= 0) {
+                    Native.wake(signal);
+                    Native.close(signal);
+                    signal = -1;
+                    generation++;
+                }
                 if (frame != 0) Native.unmap(frame);
                 frame = 0;
             }
@@ -297,21 +309,39 @@ final class Guest {
         }
     }
 
-    private boolean again;
-
-    /** Shows the last frame again after a new surface appears. */
-    void redraw() {
+    /** Interrupting Java alone cannot wake a native eventfd read. */
+    void wakeRenderer() {
         synchronized (frameLock) {
-            again = true;
+            if (signal >= 0) Native.wake(signal);
         }
     }
 
-    /** Draws the newest frame if one is ready. */
-    boolean present(Surface surface) {
+    /** A private descriptor keeps the wait valid even if the guest exits. */
+    void render(Surface surface) throws IOException, InterruptedException {
+        ParcelFileDescriptor waitFd;
+        long session;
         synchronized (frameLock) {
-            boolean drawn = frame != 0 && surface.isValid() && Native.present(surface, frame, again);
-            if (drawn) again = false;
-            return drawn;
+            // Two overlapping activities must not consume one another's stop wakeup.
+            while (signal < 0 || rendering) frameLock.wait();
+            waitFd = ParcelFileDescriptor.fromFd(signal);
+            session = generation;
+            rendering = true;
+        }
+        try (ParcelFileDescriptor ready = waitFd) {
+            boolean again = true;
+            while (!Thread.currentThread().isInterrupted()) {
+                synchronized (frameLock) {
+                    if (generation != session || !surface.isValid()) return;
+                    again = !Native.present(surface, frame, again);
+                }
+                if (again) Thread.sleep(16); // retry a failed window lock, not an idle display
+                else if (!Thread.currentThread().isInterrupted()) Native.awaitFrame(ready.getFd());
+            }
+        } finally {
+            synchronized (frameLock) {
+                rendering = false;
+                frameLock.notifyAll();
+            }
         }
     }
 
