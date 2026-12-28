@@ -48,10 +48,10 @@ index 994a1ef..0334a59 100644
  #if defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
  #define DETECT_OS_FREEBSD 1
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 4bf88e0..d0624d8 100644
+index 4bf88e0..d2080b8 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -418,6 +418,10 @@ static struct global_renderer_state vrend_state;
+@@ -418,6 +418,15 @@ static struct global_renderer_state vrend_state;
  
  static inline bool has_feature(enum features_id feature_id)
  {
@@ -59,10 +59,15 @@ index 4bf88e0..d0624d8 100644
 +   if (feature_id == feat_dual_src_blend && vrend_state.use_gles)
 +      return false;
 +
++   /* A depth/stencil attachment is set up without the samples its color attachment
++    * gets, so the framebuffer is incomplete. Android 16's compositor does this. */
++   if (feature_id == feat_implicit_msaa)
++      return false;
++
     int slot = feature_id / 64;
     uint64_t mask = 1ull << (feature_id & 63);
     bool retval = vrend_state.features[slot] & mask ? true : false;
-@@ -7552,6 +7556,11 @@ vrend_renderer_get_pipe_callbacks(void)
+@@ -7552,6 +7561,11 @@ vrend_renderer_get_pipe_callbacks(void)
  }
  
  static bool use_integer(void) {

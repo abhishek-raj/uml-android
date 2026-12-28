@@ -19,6 +19,7 @@ on early-init && property:ro.boot.uml_persistent=1
 # The GPU helper offers OpenGL ES only, so keep Vulkan on the CPU.
 on early-init && property:ro.boot.redroid_gpu_mode=host
     setprop ro.hardware.vulkan pastel
+    setprop debug.hwui.renderer skiagl
 
 # Take finished frames from the display driver instead of drawing them again.
 on early-init && property:ro.boot.uml_shm=2

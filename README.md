@@ -142,9 +142,8 @@ assets. It needs the tools listed above plus
   one guest process contend for its UML userspace lock. This may save CPU time
   but can cost frames while scrolling. It does not suspend the guest, change
   other mutexes, or affect the separate `seccomp_spin` setting.
-- **Graphics** applies to Android 12; Android 16 requires **Fast**, the default,
-  which draws on the CPU. **Compatible** is the older and slower screen path.
-  **GPU (experimental)** draws on the phone's GPU, as described
+- **Graphics** is **Fast** by default, which draws on the CPU. **Compatible** is
+  the older and slower screen path, for Android 12 only. **GPU (experimental)** draws on the phone's GPU, as described
   [below](#drawing-on-the-gpu-experimental). If the GPU can't start, Android draws
   on the CPU for that session and the app says so. If the GPU helper stops later,
   the app saves `/data` and stops Android.
@@ -312,11 +311,12 @@ to prepare the image without starting the guest.
 
 ### Drawing on the GPU (experimental)
 
-`bash boot-android.sh --gpu --viewer` runs Android 12 with ReDroid's Mesa driver
-on a virtual GPU, which `android/gpu_device.c` runs on the phone's real one. In the
-app, choose **Graphics: GPU (experimental)**. It is off by default.
+`bash boot-android.sh --gpu --viewer` runs Android 12, or 16 with `--android16`,
+using ReDroid's Mesa driver on a virtual GPU, which `android/gpu_device.c` runs on
+the phone's real one. In the app, choose **Graphics: GPU (experimental)**. It is off
+by default.
 
-Scrolling Settings on the S24 FE for 20 seconds, twice in each of three alternating
+On Android 12, scrolling Settings on the S24 FE for 20 seconds, twice in each of three alternating
 pairs of fresh boots, gave 25 to 40 screen updates a second with the GPU and 2 to 19
 without it. The phone was warm and Android was still busy after booting, so expect a
 smaller gap once it settles.
@@ -325,7 +325,9 @@ smaller gap once it settles.
 - Each finished frame is copied back from the GPU, which is affordable at 480x800
   but would not be at the phone's full resolution.
 - If the GPU helper stops, the guest stops with it.
-- Tested on Samsung's Xclipse 940 only. Android 16 is not enabled.
+- Tested on Samsung's Xclipse 940 only, from Termux. Android 16 drew its home
+  screen, app drawer and quick settings correctly in five boots in a row, but its
+  speed was not compared.
 
 For experimental **Android 16** on Termux, rebuild the kernel, then choose one:
 

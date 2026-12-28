@@ -75,11 +75,10 @@ final class Settings {
         saved.edit().putBoolean("sleep_on_contention", sleep).apply();
     }
 
-    /** Android 16 has only been tested with Fast. */
     Graphics graphics() {
-        if (android16) return Graphics.FAST;
         if (saved.getBoolean("gpu_graphics", false)) return Graphics.GPU;
-        return saved.getBoolean("compatible_graphics", false) ? Graphics.COMPATIBLE : Graphics.FAST;
+        return !android16 && saved.getBoolean("compatible_graphics", false)
+                ? Graphics.COMPATIBLE : Graphics.FAST;
     }
 
     void setGraphics(Graphics choice) {

@@ -15,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.Arrays;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
@@ -125,7 +126,6 @@ public final class MainActivity extends Activity {
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
         waiting.setVisibility(stopped && settings.cores() > 1 ? View.VISIBLE : View.GONE);
         graphics.setText("Graphics: " + settings.graphics().label);
-        graphics.setEnabled(image.release == Image.Release.ANDROID_12);
         for (Button option : new Button[]{memory, cores, graphics})
             option.setVisibility(stopped ? View.VISIBLE : View.GONE);
         reset.setText("Reset " + name + "…");
@@ -230,11 +230,13 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseGraphics() {
-        choose("Graphics", new String[]{
+        String[] names = {
                 "GPU (experimental): smoother, but apps may look wrong or crash",
                 "Fast: draws on the CPU",
-                "Compatible: slower, use it if the screen looks wrong"},
-                settings.graphics().ordinal(),
+                "Compatible: slower, use it if the screen looks wrong"};
+        // Android 16 has no Compatible mode, which is last.
+        boolean android12 = guest.selected().release == Image.Release.ANDROID_12;
+        choose("Graphics", android12 ? names : Arrays.copyOf(names, 2), settings.graphics().ordinal(),
                 i -> settings.setGraphics(Settings.Graphics.values()[i]));
     }
 
@@ -261,7 +263,7 @@ public final class MainActivity extends Activity {
 
     private void checkGraphics() {
         run(() -> Check.graphics(getApplicationContext(), this::log)
-                ? "This phone's GPU can draw for the guest. To use it, choose Graphics: GPU for Android 12."
+                ? "This phone's GPU can draw for the guest. To use it, choose Graphics: GPU."
                 : "The GPU cannot be used here yet. Android still works without it.");
     }
 

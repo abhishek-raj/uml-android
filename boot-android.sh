@@ -45,8 +45,8 @@ if [[ $version == 16 ]]; then
     fi
 fi
 if (( gpu )); then
-    if [[ $version != 12 || ${UML_DISPLAY:-direct} != direct || ${UML_FORMAT:-shm} != shm ]]; then
-        echo "--gpu needs Android 12, UML_DISPLAY=direct and UML_FORMAT=shm." >&2
+    if [[ ${UML_DISPLAY:-direct} != direct || ${UML_FORMAT:-shm} != shm ]]; then
+        echo "--gpu needs UML_DISPLAY=direct and UML_FORMAT=shm." >&2
         exit 2
     fi
     bash "$base/build-virgl.sh"

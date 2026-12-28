@@ -197,14 +197,14 @@ def run():
             # The guest's network driver spins on a closed socket, so don't run on without passt.
             status = passt.wait()
             if not stop.is_set() and process.poll() is None:
-                failure.append(f"network helper exited with status {status}; see build/android/passt.log")
+                failure.append(f"network helper exited with status {status}; see {Path.cwd() / 'passt.log'}")
                 stop.set()
 
         def watch_gpu():
             status = gpu.wait()
             # It normally exits when UML does.
             if not stop.wait(1) and process.poll() is None:
-                failure.append(f"GPU helper exited with status {status}; see build/android/gpu.log")
+                failure.append(f"GPU helper exited with status {status}; see {Path.cwd() / 'gpu.log'}")
                 stop.set()
 
         if gpu:
