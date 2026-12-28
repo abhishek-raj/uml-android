@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 work="$PWD/build"
+[[ ${UML_SPIN_US:-100} =~ ^[0-9]{1,6}$ ]] || { echo "Invalid UML_SPIN_US" >&2; exit 2; }
 mkdir -p "$work"/{root/dev,share,run}
 cd "$work"
 fetch() {
@@ -51,7 +52,7 @@ if [[ ${1:-} == --disk ]]; then
     disk=("ubd0=$image")
 fi
 "${launcher[@]}" timeout -k 3 45 "$UML_DIR/libvmlinux.so" mem=128M "uml_dir=$work/run" \
-    "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-1}" \
+    "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=${UML_SPIN_US:-100}" "ncpus=${UML_CPUS:-1}" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
     "initrd=$work/init.cpio" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log

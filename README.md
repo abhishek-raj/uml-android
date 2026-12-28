@@ -230,6 +230,10 @@ Android clears this choice whenever switching apps moves Termux to another
 CPU group, so the monitor restores it within about a second.
 Using only two cores was slower.
 
+Each side of a guest system call waits actively for up to 100 microseconds
+before it sleeps. Set `UML_SPIN_US` to change this, or to `0` to always sleep.
+It has no effect under UML's ptrace fallback.
+
 ## Guest internet
 
 After `build-passt.sh`, guests have internet access as an Ethernet network at

@@ -170,6 +170,8 @@ fast_cpus() {
     done
     if (( ${#fast[@]} >= 4 )); then (IFS=,; echo "${fast[*]}"); fi
 }
+spin=${UML_SPIN_US:-100}
+[[ $spin =~ ^[0-9]{1,6}$ ]] || { echo "Invalid UML_SPIN_US" >&2; exit 2; }
 pin=()
 keep=()
 host_cpus=${UML_HOST_CPUS:-}
@@ -194,7 +196,7 @@ fi
 ulimit -c 0
 python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
-    "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "ncpus=${UML_CPUS:-2}" umid=android \
+    "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=$spin" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \
     "stub_exe=$kernel/libuml-stub.so" "ubd0=$overlay/disk.cow,$work/root.img" \
     root=/dev/ubda rootfstype=ext4 rw con=null con0=null,fd:1 ssl=null \
