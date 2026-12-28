@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/android/binder.h>
@@ -9,6 +10,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
@@ -230,6 +232,140 @@ static int probe_clocks(void) {
     return failed;
 }
 
+enum { MEM_PAGES = 6000 };
+
+static uint64_t stamp(size_t page, uint64_t salt) {
+    return (page + 1) * 0x9e3779b97f4a7c15ULL ^ salt;
+}
+
+static void fill(char *p, size_t from, size_t to, uint64_t salt) {
+    for (size_t i = from; i < to; ++i) {
+        *(uint64_t *)(p + i * 4096) = stamp(i, salt);
+        *(uint64_t *)(p + i * 4096 + 4088) = ~stamp(i, salt);
+    }
+}
+
+static int verify(const char *what, const char *p, size_t from, size_t to, size_t index, uint64_t salt) {
+    for (size_t i = from; i < to; ++i) {
+        uint64_t want = stamp(i - from + index, salt);
+        if (*(uint64_t *)(p + i * 4096) != want || *(uint64_t *)(p + i * 4096 + 4088) != ~want) {
+            printf("probe: %s: wrong data in page %zu\n", what, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static long faults(void) {
+    struct rusage usage;
+    getrusage(RUSAGE_SELF, &usage);
+    return usage.ru_minflt;
+}
+
+/* One process writes a shared file mapping while another splits its folios. */
+static int probe_truncate(void) {
+    enum { KEEP = 1001, TOTAL = 2048 };
+    int status, stop[2], bad = 0;
+    int fd = open("/mnt/shared", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    int drop = open("/proc/sys/vm/drop_caches", O_WRONLY);
+    if (fd < 0 || drop < 0 || pipe2(stop, O_NONBLOCK) || ftruncate(fd, TOTAL * 4096L)) return 1;
+    char *p = mmap(NULL, TOTAL * 4096UL, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) return 1;
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (!pid) {
+        char byte;
+        for (uint64_t round = 100; read(stop[0], &byte, 1) != 1; ++round) {
+            fill(p, 0, KEEP, round);
+            if (verify("shared", p, 0, KEEP, 0, round)) _exit(1);
+        }
+        fill(p, 0, KEEP, 7);
+        _exit(0);
+    }
+    long long end = now_ns() + 6000000000LL;
+    for (int i = 0; now_ns() < end; ++i) {
+        fill(p, KEEP + 1, TOTAL, 8);
+        bad |= ftruncate(fd, (KEEP + i % 13) * 4096L + i * 7 + 1);
+        bad |= ftruncate(fd, TOTAL * 4096L);
+        for (int page = KEEP + 14; page < TOTAL; page += 61) bad |= p[page * 4096L] != 0;
+        if (i % 5 == 0) bad |= fsync(fd) || write(drop, "3", 1) != 1;
+    }
+    bad |= write(stop[1], "x", 1) != 1 || waitpid(pid, &status, 0) != pid || status;
+    munmap(p, TOTAL * 4096UL);
+    close(fd);
+    close(drop);
+    bad |= umount("/mnt") || mount("/dev/ubda", "/mnt", "ext4", 0, NULL);
+    fd = open("/mnt/shared", O_RDONLY);
+    p = mmap(NULL, TOTAL * 4096UL, PROT_READ, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) return 1;
+    bad |= verify("shared after remount", p, 0, KEEP, 0, 7);
+    munmap(p, TOTAL * 4096UL);
+    close(fd);
+    printf("probe: concurrent truncate %s\n", bad ? "FAIL" : "PASS");
+    return bad;
+}
+
+/* Every page carries its own stamp, so mapping the wrong page is caught. */
+static int probe_memory(void) {
+    size_t size = MEM_PAGES * 4096UL;
+    int status, bad = 0;
+    long before = faults();
+    char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 1;
+    fill(p, 0, MEM_PAGES, 1);
+    printf("probe: %ld faults for %d anonymous pages\n", faults() - before, MEM_PAGES);
+    bad |= verify("anonymous", p, 0, MEM_PAGES, 0, 1);
+
+    pid_t pid = fork();
+    if (!pid) {
+        fill(p, 1000, 3000, 2);
+        _exit(verify("child", p, 0, 1000, 0, 1) || verify("child copy", p, 1000, 3000, 1000, 2) ||
+              verify("child", p, 3000, MEM_PAGES, 3000, 1));
+    }
+    fill(p, 2001, 4003, 3);
+    bad |= waitpid(pid, &status, 0) != pid || status;
+    bad |= verify("parent", p, 0, 2001, 0, 1) || verify("parent copy", p, 2001, 4003, 2001, 3) ||
+           verify("parent", p, 4003, MEM_PAGES, 4003, 1);
+
+    /* Split folios at odd boundaries. */
+    for (size_t i = 5; i + 40 < 2000; i += 37) {
+        bad |= mprotect(p + i * 4096, 3 * 4096, PROT_READ);
+        bad |= madvise(p + (i + 7) * 4096, 4096, MADV_DONTNEED);
+        bad |= *(uint64_t *)(p + (i + 7) * 4096) != 0;
+        fill(p, i + 7, i + 8, 1);
+    }
+    bad |= verify("split", p, 0, 2001, 0, 1);
+    char *q = mremap(p + 4003 * 4096UL, 999 * 4096UL, 999 * 4096UL, MREMAP_MAYMOVE | MREMAP_FIXED, p);
+    bad |= q != p || verify("moved", p, 0, 999, 4003, 1) || verify("after move", p, 999, 2001, 999, 1);
+    munmap(p, size);
+
+    if (mkdir("/mnt", 0755) || mount("/dev/ubda", "/mnt", "ext4", 0, NULL)) return 1;
+    int fd = open("/mnt/memory", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    char page[4096] = {0};
+    for (size_t i = 0; i < MEM_PAGES; ++i) {
+        fill(page - i * 4096, i, i + 1, 4);
+        if (write(fd, page, sizeof(page)) != sizeof(page)) return 1;
+    }
+    for (int round = 0; round < 3; ++round) {
+        fsync(fd);
+        int drop = open("/proc/sys/vm/drop_caches", O_WRONLY);
+        if (drop < 0 || write(drop, "3", 1) != 1) return 1;
+        close(drop);
+        before = faults();
+        char *f = mmap(NULL, size, PROT_READ | PROT_WRITE, round == 1 ? MAP_SHARED : MAP_PRIVATE, fd, 0);
+        if (f == MAP_FAILED) return 1;
+        bad |= verify("file", f, 0, MEM_PAGES, 0, 4);
+        printf("probe: %ld faults for %d file pages\n", faults() - before, MEM_PAGES);
+        fill(f, 1501, 1700, round == 1 ? 4 : 5);
+        bad |= verify("file copy", f, 1501, 1700, 1501, round == 1 ? 4 : 5) ||
+               verify("file rest", f, 1700, MEM_PAGES, 1700, 4);
+        munmap(f, size);
+    }
+    close(fd);
+    bad |= probe_truncate();
+    return bad | (umount("/mnt") != 0);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
@@ -253,6 +389,11 @@ int main(int argc, char **argv) {
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--jit"))
             printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--memory")) {
+            mkdir("/proc", 0555);
+            mount("proc", "/proc", "proc", 0, NULL);
+            printf("probe: memory %s\n", probe_memory() ? "FAIL" : "PASS");
+        }
         if (argc >= 2 && !strcmp(argv[1], "--clock"))
             printf("probe: clock %s\n", probe_clocks() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--shm"))

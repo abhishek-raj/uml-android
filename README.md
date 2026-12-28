@@ -234,6 +234,11 @@ Each side of a guest system call waits actively for up to 100 microseconds
 before it sleeps. Set `UML_SPIN_US` to change this, or to `0` to always sleep.
 It has no effect under UML's ptrace fallback.
 
+With two or more virtual CPUs, UML does not tell a process running on another
+CPU that its memory mappings changed. The process can use an old mapping until
+it next enters the kernel, normally within 10 ms. No resulting fault has been
+seen, but `UML_CPUS=1` avoids the possibility at a cost in speed.
+
 ## Guest internet
 
 After `build-passt.sh`, guests have internet access as an Ethernet network at
@@ -271,7 +276,7 @@ path containing another matching kernel and stub to test those instead.
   observed on all three. This does not test Android framework startup or
   cross-process Binder transactions.
 - `bash probe.sh --disk`: also requires `mkfs.ext4` (e2fsprogs). Writes to a
-  disposable 32 MiB ext4 image, flushes it, remounts read-only and verifies
+  disposable 64 MiB ext4 image, flushes it, remounts read-only and verifies
   the data. This tests a local file, not USB storage.
 - `bash probe.sh --shm`: boots the small guest with anonymous RAM, checks
   that partial writes and premature overwrites fail, and verifies every byte
@@ -281,6 +286,10 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,
   agree with system calls while other processes read them, and stay correct
   after setting the time and after idling.
+- `bash probe.sh --memory`: stamps 6,000 pages of memory and of an ext4 file,
+  then checks each one through copy-on-write, odd-sized unmaps, moves and
+  reloads. It also truncates a shared file while another process writes to it.
+  Prints how many page faults that took. Set `UML_CPUS=2` to test both CPUs.
 - `bash probe.sh --bench`: compare integer arithmetic, raw `getpid` calls,
   page faults, pipe round trips and process creation
   in the same executable natively and under UML. CPU clock changes affect

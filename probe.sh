@@ -43,11 +43,11 @@ if [[ ${1:-} == --bench ]]; then
     echo "UML:"
     args=(-- --bench)
 fi
-if [[ ${1:-} == --disk ]]; then
-    args=(-- --disk)
+if [[ ${1:-} == --disk || ${1:-} == --memory ]]; then
+    args=(-- "$1")
     image=$(mktemp "$work/test-disk.XXXXXXXX")
     trap 'rm -f "$image"' EXIT
-    truncate -s 32M "$image"
+    truncate -s 64M "$image"
     mkfs.ext4 -q -F "$image"
     disk=("ubd0=$image")
 fi
@@ -60,4 +60,5 @@ grep -q 'probe: Binder PASS' boot.log
 if [[ ${1:-} == --shm ]]; then grep -q 'probe: display PASS' boot.log; fi
 if [[ ${1:-} == --jit ]]; then grep -q 'probe: JIT PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
-if (( ${#disk[@]} )); then grep -q 'probe: ext4 PASS' boot.log; fi
+if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi
+if [[ ${1:-} == --disk ]]; then grep -q 'probe: ext4 PASS' boot.log; fi
