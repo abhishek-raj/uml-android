@@ -149,6 +149,22 @@ static int probe_display(void) {
     return failed;
 }
 
+static int probe_input(void) {
+    static const char *expected[] = {"down 2 3 0", "move 4 5 2", "up 4 5 3", "HOME"};
+    int fd = open("/dev/uml-input", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    for (int i = 0; i < 4; ++i) {
+        char text[64];
+        ssize_t n = read(fd, text, sizeof(text));
+        if (n != (ssize_t)strlen(expected[i]) || memcmp(text, expected[i], n)) {
+            close(fd);
+            return 1;
+        }
+    }
+    close(fd);
+    return 0;
+}
+
 /* Like ART: write through one mapping, flush and run through a read/execute one. */
 static void jit_child(int write_to_code) {
     static const uint32_t code[] = {0x52800540, 0xd65f03c0}; /* mov w0, #42; ret */
@@ -396,8 +412,10 @@ int main(int argc, char **argv) {
         }
         if (argc >= 2 && !strcmp(argv[1], "--clock"))
             printf("probe: clock %s\n", probe_clocks() ? "FAIL" : "PASS");
-        if (argc >= 2 && !strcmp(argv[1], "--shm"))
+        if (argc >= 2 && !strcmp(argv[1], "--shm")) {
             printf("probe: display %s\n", probe_display() ? "FAIL" : "PASS");
+            printf("probe: input %s\n", probe_input() ? "FAIL" : "PASS");
+        }
         if (argc >= 2 && !strcmp(argv[1], "--bench")) {
             struct sysinfo s;
             if (!sysinfo(&s))

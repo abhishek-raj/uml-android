@@ -57,7 +57,10 @@ fi
     "initrd=$work/init.cpio" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
 grep -q 'probe: Binder PASS' boot.log
-if [[ ${1:-} == --shm ]]; then grep -q 'probe: display PASS' boot.log; fi
+if [[ ${1:-} == --shm ]]; then
+    grep -q 'probe: display PASS' boot.log
+    grep -q 'probe: input PASS' boot.log
+fi
 if [[ ${1:-} == --jit ]]; then grep -q 'probe: JIT PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
 if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi

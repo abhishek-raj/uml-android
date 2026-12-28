@@ -2,6 +2,10 @@
 # Runs inside the disposable ReDroid guest, never in the host Android shell.
 cd /mnt/uml-display || exit 1
 grep -q ' /mnt/uml-display hostfs ' /proc/mounts || exit 1
+if [ "$(getprop ro.boot.uml_input)" = 1 ] && [ ! -c /dev/uml-input ]; then
+    echo "uml-android: shared display failed" > /dev/kmsg
+    exit 1
+fi
 echo "uml-android: viewer connected" > /dev/kmsg
 settings put system screen_off_timeout 1800000
 cmd input keyevent WAKEUP

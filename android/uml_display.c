@@ -6,16 +6,91 @@
 #include <linux/mutex.h>
 #include <linux/uaccess.h>
 #include <init.h>
+#include <irq_kern.h>
 #include <os.h>
+#include "uml_mailbox.h"
 
 #define FRAME_SIZE (480 * 800 * 4)
-#define HEADER_SIZE 4096
+#define HEADER_SIZE UML_HEADER
 #define REQUESTED 1
 #define READY 2
 
 static int display_fd __initdata = -1;
 static u8 *shared;
 static DEFINE_MUTEX(producer);
+static int input_fd = -1;
+static DECLARE_WAIT_QUEUE_HEAD(input_wait);
+static DEFINE_MUTEX(consumer);
+static_assert(sizeof(struct uml_mailbox) <= UML_HEADER);
+
+static int __init input_setup(char *arg, int *add)
+{
+	*add = 0;
+	if (kstrtoint(arg, 10, &input_fd) || input_fd < 3) {
+		input_fd = -1;
+		return -EINVAL;
+	}
+	return 0;
+}
+__uml_setup("uml_input_fd=", input_setup,
+"uml_input_fd=<inherited input notification fd>\n\n");
+
+static irqreturn_t input_interrupt(int irq, void *data)
+{
+	char byte;
+	int n;
+
+	do {
+		n = os_read_file(input_fd, &byte, 1);
+	} while (n > 0 || n == -EINTR);
+	wake_up_interruptible(&input_wait);
+	return IRQ_HANDLED;
+}
+
+/* Each read returns one command. Skip stale moves, never a key or touch boundary. */
+static ssize_t input_read(struct file *file, char __user *buf,
+			  size_t count, loff_t *pos)
+{
+	struct uml_mailbox *box = (void *)shared;
+	unsigned int head, tail;
+	const char *event;
+	size_t len;
+	int err;
+
+	if (!count)
+		return 0;
+	guard(mutex)(&consumer);
+	tail = READ_ONCE(box->tail);
+	if (file->f_flags & O_NONBLOCK && smp_load_acquire(&box->head) == tail)
+		return -EAGAIN;
+	err = wait_event_interruptible(input_wait, smp_load_acquire(&box->head) != tail);
+	if (err)
+		return err;
+	head = smp_load_acquire(&box->head);
+	event = box->events[tail % UML_EVENTS];
+	while (tail + 1 != head && !strncmp(event, "move ", 5) &&
+	       !strncmp(box->events[(tail + 1) % UML_EVENTS], "move ", 5))
+		event = box->events[++tail % UML_EVENTS];
+	len = strnlen(event, UML_EVENT_SIZE);
+	if (count < len)
+		return -EMSGSIZE;
+	if (copy_to_user(buf, event, len))
+		return -EFAULT;
+	smp_store_release(&box->tail, tail + 1);
+	return len;
+}
+
+static const struct file_operations input_ops = {
+	.open = nonseekable_open,
+	.read = input_read,
+};
+
+static struct miscdevice input_dev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "uml-input",
+	.fops = &input_ops,
+	.mode = 0600,
+};
 
 static int __init display_setup(char *arg, int *add)
 {
@@ -81,10 +156,25 @@ static int __init display_init(void)
 	if (!shared)
 		return -ENOMEM;
 	err = misc_register(&display_dev);
-	if (err)
+	if (err) {
 		os_unmap_memory(shared, st.ust_size);
-	else
-		pr_info("uml-display: shared framebuffer ready\n");
+		return err;
+	}
+	pr_info("uml-display: shared framebuffer ready\n");
+	if (input_fd >= 0) {
+		int irq;
+
+		err = os_set_fd_block(input_fd, 0);
+		if (err)
+			return err;
+		irq = um_request_irq(UM_IRQ_ALLOC, input_fd, IRQ_READ,
+				     input_interrupt, 0, "uml-input", &input_dev);
+		if (irq < 0)
+			return irq;
+		err = misc_register(&input_dev);
+		if (err)
+			um_free_irq(irq, &input_dev);
+	}
 	return err;
 }
 device_initcall(display_init);

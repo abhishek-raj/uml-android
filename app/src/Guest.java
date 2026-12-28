@@ -11,7 +11,6 @@ import android.util.Log;
 import android.view.Surface;
 
 import java.io.File;
-import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -19,7 +18,6 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -48,7 +46,8 @@ final class Guest {
     final Settings settings;
     private final Context context;
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
-    private final ArrayDeque<String> events = new ArrayDeque<>();
+    private final Object inputLock = new Object();
+    private int inputFd = -1;
     private final Object frameLock = new Object();
     private volatile State state = State.STOPPED;
     private volatile String detail = "", error = "";
@@ -56,7 +55,6 @@ final class Guest {
     private volatile boolean mounted, booted, stopRequested;
     private volatile Thread worker;
     private long frame;
-    private File share;
 
     private Guest(Context context) {
         this.context = context;
@@ -143,25 +141,21 @@ final class Guest {
     private void run() throws IOException, ErrnoException {
         set(State.BOOTING, "Starting the kernel");
         long started = SystemClock.elapsedRealtime();
-        share = new File(image.dir, "share");
+        File share = new File(image.dir, "share");
         clear(share);
         share.mkdirs();
-        File wakePath = new File(image.dir, "wake"), cow = new File(image.dir, "system.cow");
-        Files.deleteIfExists(wakePath.toPath());
+        File cow = new File(image.dir, "system.cow");
         Files.deleteIfExists(cow.toPath());
-        Os.mkfifo(wakePath.getPath(), 0600);
-        FileDescriptor wake = Os.open(wakePath.getPath(), OsConstants.O_RDWR
-                | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
         mounted = booted = false;
         int frameFd = -1, passt = -1;
         int[] network = null;
-        Thread input = null;
-        try (android.os.ParcelFileDescriptor wakeFd = android.os.ParcelFileDescriptor.dup(wake);
-             OutputStream log = new FileOutputStream(console())) {
+        int[] input = null;
+        try (OutputStream log = new FileOutputStream(console())) {
             frameFd = Native.memfd("uml-display", FRAME_FD_SIZE);
             synchronized (frameLock) {
                 frame = Native.map(frameFd);
             }
+            input = Native.pair();
             network = Native.pair();
             List<String> dns = dns();
             passt = passt(network[1], dns);
@@ -172,7 +166,7 @@ final class Guest {
                     "androidboot.redroid_width=" + WIDTH, "androidboot.redroid_height=" + HEIGHT,
                     "androidboot.redroid_dpi=160", "androidboot.redroid_fps=60",
                     "androidboot.uml_viewer=1", "androidboot.uml_mirror=1", "androidboot.uml_shm=" + (settings.compatible() ? 1 : 2),
-                    "androidboot.uml_persistent=1", "androidboot.uml_net=1",
+                    "androidboot.uml_input=1", "androidboot.uml_persistent=1", "androidboot.uml_net=1",
                     "androidboot.redroid_net_ndns=" + dns.size()));
             for (int i = 0; i < dns.size(); i++)
                 init.add("androidboot.redroid_net_dns" + (i + 1) + "=" + dns.get(i));
@@ -181,15 +175,17 @@ final class Guest {
             Uml guest = new Uml(context, image.dir, Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
                     "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
-                    "init=/uml-init", "ssl1=fd:" + wakeFd.getFd() + ",null",
+                    "init=/uml-init", "uml_input_fd=" + input[1],
                     "uml_display_fd=" + frameFd,
                     "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"), init,
-                    wakeFd.getFd(), frameFd, network[0]);
+                    input[1], frameFd, network[0]);
+            Native.close(input[1]);
+            input[1] = -1;
+            synchronized (inputLock) {
+                inputFd = input[0];
+            }
             uml = guest;
             if (stopRequested) new Thread(() -> shutdown(guest), "uml-stop").start();
-            Thread sender = input = new Thread(() -> send(wake), "uml-input");
-            sender.setDaemon(true);
-            sender.start();
             int helper = passt;
             Thread watch = new Thread(() -> {
                 // The guest's network driver spins on a closed socket, so don't run on without passt.
@@ -214,7 +210,10 @@ final class Guest {
             synchronized (this) {
                 uml = null;
             }
-            if (input != null) input.interrupt();
+            synchronized (inputLock) {
+                inputFd = -1;
+                if (input != null) for (int fd : input) if (fd >= 0) Native.close(fd);
+            }
             if (passt > 0) try {
                 Os.kill(passt, OsConstants.SIGTERM);
             } catch (ErrnoException ignored) {}
@@ -224,8 +223,6 @@ final class Guest {
                 frame = 0;
             }
             if (frameFd >= 0) Native.close(frameFd);
-            Os.close(wake);
-            Files.deleteIfExists(wakePath.toPath());
             Files.deleteIfExists(cow.toPath());
             clear(share);
         }
@@ -288,42 +285,14 @@ final class Guest {
         }
     }
 
-    /** Queues one touch or key for the guest. Only the latest move matters. */
+    /** The guest drains the shared queue on an interrupt, without event files. */
     void input(String event) {
-        if (state != State.RUNNING) return;
-        synchronized (events) {
-            String last = events.peekLast();
-            if (last != null && last.startsWith("move ") && event.startsWith("move ")) events.pollLast();
-            if (events.size() < 256) events.add(event);
-            events.notifyAll();
-        }
-    }
-
-    /** The guest reads one event file at a time and sleeps until its serial line wakes it. */
-    private void send(FileDescriptor wake) {
-        File event = new File(share, "event"), next = new File(share, "next");
-        try {
-            while (true) {
-                String text;
-                synchronized (events) {
-                    while (events.isEmpty()) events.wait();
-                }
-                while (event.exists()) Thread.sleep(2);
-                synchronized (events) {
-                    text = events.poll();
-                }
-                if (text == null) continue;
-                Files.write(next.toPath(), (text + "\n").getBytes(StandardCharsets.US_ASCII));
-                if (!next.renameTo(event)) continue;
-                try {
-                    Os.write(wake, new byte[]{'\n'}, 0, 1);
-                } catch (ErrnoException e) {
-                    if (e.errno != OsConstants.EAGAIN) throw e;
-                }
-            }
-        } catch (InterruptedException | IOException | ErrnoException e) {
-            synchronized (events) {
-                events.clear();
+        synchronized (inputLock) {
+            if (state != State.RUNNING || inputFd < 0) return;
+            try {
+                Native.input(frame, inputFd, event);
+            } catch (IOException e) {
+                Log.e(TAG, "Guest input failed", e);
             }
         }
     }

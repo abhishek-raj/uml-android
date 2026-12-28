@@ -116,6 +116,8 @@ run. Build the kernel and passt first. It needs the tools listed above plus
   services are busy.
 - **Graphics** switches between **Fast** and **Compatible**, the older and slower
   screen path, for the next start. Use it if the screen looks wrong.
+- Both graphics modes send touches and keys through a shared queue. A socket
+  wakes the guest; it skips superseded drag positions without writing event files.
 - **Reset** erases the guest's data. **Remove** also deletes its system.
 
 The app keeps its own copy of everything in private storage and does not share
@@ -337,7 +339,8 @@ path containing another matching kernel and stub to test those instead.
   the data. This tests a local file, not USB storage.
 - `bash probe.sh --shm`: boots the small guest with anonymous RAM, checks
   that partial writes and premature overwrites fail, and verifies every byte
-  of the shared frame in the host without starting Android.
+  of the shared frame in the host without starting Android. Also checks input
+  queue wraparound, move coalescing and waking a blocked guest reader.
 - `bash probe.sh --jit`: writes code as ART's JIT does, flushes and runs it
   through a read/execute mapping, and checks that real writes still fault.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,

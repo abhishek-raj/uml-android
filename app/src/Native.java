@@ -22,5 +22,6 @@ final class Native {
     static native String mconsole(String socket, String command) throws IOException;
     static native long map(int fd) throws IOException;
     static native void unmap(long frame);
+    static native void input(long frame, int fd, String command) throws IOException;
     static native boolean present(Surface surface, long frame, boolean again);
 }

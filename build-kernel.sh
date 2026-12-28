@@ -68,6 +68,7 @@ if [[ ! -f .clock-patched ]]; then
     touch .clock-patched
 fi
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
+install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h
 if [[ ${1:-} == --check-patches ]]; then
     exit 0
 fi

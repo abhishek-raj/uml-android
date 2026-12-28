@@ -19,6 +19,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../android/uml_mailbox.h"
 
 #define JAVA(type, name) JNIEXPORT type JNICALL Java_dev_rajab_umlapp_Native_##name
 
@@ -210,7 +211,31 @@ failed:
 }
 
 /* The mailbox shared with the guest's /dev/uml-display driver. */
-enum { WIDTH = 480, HEIGHT = 800, HEADER = 4096, IDLE = 0, REQUESTED = 1, READY = 2, DRAWN = 1 /* offset */ };
+enum { WIDTH = 480, HEIGHT = 800, HEADER = UML_HEADER, IDLE = 0, REQUESTED = 1, READY = 2, DRAWN = 1 /* offset */ };
+
+JAVA(void, input)(JNIEnv *env, jclass c, jlong frame, jint fd, jstring command) {
+    (void)c;
+    struct uml_mailbox *box = (void *)frame;
+    unsigned head = __atomic_load_n(&box->head, __ATOMIC_RELAXED);
+    unsigned used = head - __atomic_load_n(&box->tail, __ATOMIC_ACQUIRE);
+    if (used >= UML_EVENTS) return;
+    const char *text = (*env)->GetStringUTFChars(env, command, NULL);
+    if (!text) return;
+    char *slot = box->events[head % UML_EVENTS];
+    // Reserve the final slot to release a finger even under sustained overload.
+    if (used == UML_EVENTS - 1)
+        strcpy(slot, "cancel");
+    else
+        strlcpy(slot, text, UML_EVENT_SIZE);
+    (*env)->ReleaseStringUTFChars(env, command, text);
+    __atomic_store_n(&box->head, head + 1, __ATOMIC_RELEASE);
+    // Always kick: a consumer may have drained the queue during publication.
+    ssize_t n;
+    do {
+        n = send(fd, "i", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0 && errno != EAGAIN) fail(env, "Input notification");
+}
 
 JAVA(jlong, map)(JNIEnv *env, jclass c, jint fd) {
     (void)c;

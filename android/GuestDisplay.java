@@ -172,6 +172,22 @@ public final class GuestDisplay {
     }
 
     private void receiveInput() {
+        File device = new File("/dev/uml-input");
+        if (device.exists()) {
+            byte[] packet = new byte[64];
+            try (FileInputStream stream = new FileInputStream(device)) {
+                for (int n; (n = stream.read(packet)) > 0;) {
+                    try {
+                        dispatch(new String(packet, 0, n).split(" "));
+                    } catch (Exception e) {
+                        System.err.println("uml-display: input failed: " + e);
+                    }
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("Input device failed", e);
+            }
+            return;
+        }
         FileInputStream wake = openWake();
         byte[] wakeups = new byte[64];
         while (true) {
