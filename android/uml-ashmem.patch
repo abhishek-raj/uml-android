@@ -1,0 +1,26 @@
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -140,3 +140,4 @@
+ obj-$(CONFIG_MEMFD_CREATE) += memfd.o
++obj-$(CONFIG_MEMFD_CREATE) += memfd-ashmem-shim.o
+ obj-$(CONFIG_MAPPING_DIRTY_HELPERS) += mapping_dirty_helpers.o
+ obj-$(CONFIG_PTDUMP) += ptdump.o
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -5138,1 +5138,16 @@
++#ifdef CONFIG_MEMFD_CREATE
++#include "memfd-ashmem-shim.h"
++
++static long android_memfd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	if (file->f_path.mnt != shm_mnt ||
++	    !str_has_prefix(file->f_path.dentry->d_name.name, "memfd:"))
++		return -ENOTTY;
++	return memfd_ashmem_shim_ioctl(file, cmd, arg);
++}
++#endif
++
+ static const struct file_operations shmem_file_operations = {
++#ifdef CONFIG_MEMFD_CREATE
++	.unlocked_ioctl = android_memfd_ioctl,
++#endif

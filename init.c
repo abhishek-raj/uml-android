@@ -134,6 +134,20 @@ static int probe_disk(void) {
     return 0;
 }
 
+static int probe_ashmem(void) {
+    int fd = syscall(SYS_memfd_create, "uml-test", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    char name[256] = {};
+    if (fd < 0 || ftruncate(fd, 4096)) return 1;
+    int failed = ioctl(fd, _IO(0x77, 4)) != 4096 ||
+                 ioctl(fd, _IOR(0x77, 2, char[256]), name) || strcmp(name, "uml-test") ||
+                 ioctl(fd, _IOW(0x77, 5, unsigned long), PROT_READ) ||
+                 ioctl(fd, _IO(0x77, 6)) != (PROT_READ | PROT_EXEC) ||
+                 ioctl(fd, _IOW(0x77, 5, unsigned long), PROT_READ | PROT_WRITE) != -1 ||
+                 errno != EINVAL;
+    close(fd);
+    return failed;
+}
+
 static int probe_display(void) {
     static unsigned char pixels[480 * 800 * 4];
     unsigned char requested;
@@ -423,6 +437,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/hwbinder");
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--ashmem"))
+            printf("probe: ashmem %s\n", probe_ashmem() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--jit"))
             printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--memory")) {

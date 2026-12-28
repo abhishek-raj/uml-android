@@ -38,7 +38,8 @@ if [[ ! -f .patched ]]; then
                     arch/arm64/um/Kconfig arch/um/drivers/Makefile arch/um/os-Linux/mem.c \
                     arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h \
                     arch/arm64/um/vdso/Makefile arch/arm64/um/vdso/vdso.lds.S arch/arm64/um/vdso/vma.c \
-                    arch/um/include/shared/os.h arch/um/os-Linux/time.c kernel/locking/mutex.c; do
+                    arch/um/include/shared/os.h arch/um/os-Linux/time.c kernel/locking/mutex.c \
+                    mm/Makefile mm/shmem.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -73,6 +74,24 @@ if [[ ! -f .turnstile-patched ]]; then
 elif ! sha256sum < "$base/android/uml-turnstile.patch" | cmp -s - .turnstile-patched; then
     echo "Cached turnstile patch differs. Rebuild with a fresh build/native directory." >&2
     exit 1
+fi
+# Android 16 libcutils checks ashmem ioctls on memfds before using them.
+shim=https://android.googlesource.com/kernel/common/+/refs/tags/ASB-2026-02-02_17-6.18/mm
+mkdir -p android-shim
+(
+    cd android-shim
+    while read -r digest file; do
+        if ! echo "$digest  $file" | sha256sum -c --status; then
+            curl -fsSL "$shim/$file?format=TEXT" | base64 -d > "$file.part"
+            echo "$digest  $file.part" | sha256sum -c -
+            mv "$file.part" "$file"
+        fi
+        install -C -m644 "$file" ../linux/mm/
+    done < "$base/android/ashmem.sha256"
+)
+if [[ ! -f .ashmem-patched ]]; then
+    patch --batch --forward -d linux -p1 < "$base/android/uml-ashmem.patch"
+    touch .ashmem-patched
 fi
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h

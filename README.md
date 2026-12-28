@@ -23,6 +23,10 @@ boot test, or use a small static `/init` probe. None replaces the phone's kernel
   guest to the internet without root (GPL-2.0-or-later). `build-passt.sh`
   pins its commit and applies Haven's patch. `passt-bionic.h` adapts it to
   Android's libc. The source is fetched from passt.top, not from a fork.
+- **Google and the Android Common Kernel contributors** for the
+  [memfd ashmem shim](https://android.googlesource.com/kernel/common/+/refs/tags/ASB-2026-02-02_17-6.18/mm/memfd-ashmem-shim.c)
+  (GPL-2.0). `build-kernel.sh` checks the three source files against
+  `android/ashmem.sha256` and limits the compatibility ioctls to guest memfds.
 - **[ReDroid contributors](https://github.com/remote-android/redroid-doc)**
   for the [Android 12 ARM64-only container image](https://hub.docker.com/r/redroid/redroid)
   built on the Android Open Source Project. `android/fetch.py` pins the
@@ -355,6 +359,8 @@ path containing another matching kernel and stub to test those instead.
   queue wraparound, move coalescing and waking a blocked guest reader.
 - `bash probe.sh --jit`: writes code as ART's JIT does, flushes and runs it
   through a read/execute mapping, and checks that real writes still fault.
+- `bash probe.sh --ashmem`: checks Android's size, name and protection ioctls
+  on a guest memfd, including refusal to restore write access.
 - `bash probe.sh --events`: checks the app's frame notifications, idle waits,
   latest-frame delivery and preservation of the displayed buffer.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,

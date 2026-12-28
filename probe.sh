@@ -36,7 +36,7 @@ if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
     args=(-- "$1")
     launcher=(python3 -B ../android/probe_display.py)
 fi
-if [[ ${1:-} == --jit || ${1:-} == --clock ]]; then args=(-- "$1"); fi
+if [[ ${1:-} == --jit || ${1:-} == --clock || ${1:-} == --ashmem ]]; then args=(-- "$1"); fi
 if [[ ${1:-} == --bench ]]; then
     echo "Native Termux:"
     ./root/init --bench
@@ -63,6 +63,7 @@ if [[ ${1:-} == --shm ]]; then
 fi
 if [[ ${1:-} == --events ]]; then grep -q 'probe: events PASS' boot.log; fi
 if [[ ${1:-} == --jit ]]; then grep -q 'probe: JIT PASS' boot.log; fi
+if [[ ${1:-} == --ashmem ]]; then grep -q 'probe: ashmem PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
 if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi
 if [[ ${1:-} == --disk ]]; then grep -q 'probe: ext4 PASS' boot.log; fi
