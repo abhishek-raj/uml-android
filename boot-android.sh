@@ -193,6 +193,16 @@ if [[ ${UML_NET:-1} == 1 ]]; then
         echo "No guest network. Run bash build-passt.sh to add it." >&2
     fi
 fi
+# UML holds this lock itself, so it shows a persistent guest that outlived its
+# script and still needs its management socket to stop safely.
+lock=$HOME/.local/share/uml-android/userdata.lock
+if [[ $storage != --persistent && -e $lock ]] && ! flock -n "$lock" true; then
+    echo "A persistent guest is still running" >&2
+    exit 1
+fi
+# A stale PID file can make UML pick another name for its management socket.
+rm -rf run
+mkdir run
 ulimit -c 0
 python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \

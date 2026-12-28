@@ -1,0 +1,136 @@
+package dev.rajab.umlapp;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+
+/** The guest's screen. Closing it leaves the guest running. */
+public final class ScreenActivity extends Activity implements SurfaceHolder.Callback {
+    private Guest guest;
+    private Thread renderer;
+    private volatile boolean drawing;
+    private int pointer = -1;
+    private final Guest.Listener listener = () -> runOnUiThread(() -> {
+        if (guest.state() == Guest.State.STOPPED) finish();
+    });
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        guest = Guest.get(this);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        SurfaceView display = new SurfaceView(this);
+        display.setContentDescription("Android guest screen");
+        // Let the phone's compositor scale a guest-sized buffer, not the CPU.
+        display.getHolder().setFormat(PixelFormat.RGBA_8888);
+        display.getHolder().setFixedSize(Guest.WIDTH, Guest.HEIGHT);
+        display.getHolder().addCallback(this);
+        display.setOnTouchListener(this::touch);
+        FrameLayout area = new FrameLayout(this);
+        area.addView(display, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
+        area.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            float scale = Math.min((r - l) / (float) Guest.WIDTH, (b - t) / (float) Guest.HEIGHT);
+            int width = Math.round(Guest.WIDTH * scale), height = Math.round(Guest.HEIGHT * scale);
+            FrameLayout.LayoutParams old = (FrameLayout.LayoutParams) display.getLayoutParams();
+            if (scale > 0 && (old.width != width || old.height != height))
+                display.post(() -> display.setLayoutParams(
+                        new FrameLayout.LayoutParams(width, height, Gravity.CENTER)));
+        });
+        root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout bar = new LinearLayout(this);
+        String[] names = {"Back", "Home", "Recents", "Wake"};
+        String[] keys = {"BACK", "HOME", "APP_SWITCH", "WAKEUP"};
+        for (int i = 0; i < keys.length; i++) {
+            String key = keys[i];
+            Button button = new Button(this);
+            button.setText(names[i]);
+            button.setAllCaps(false);
+            button.setOnClickListener(v -> guest.input(key));
+            bar.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(bar);
+        setContentView(root);
+        guest.add(listener);
+        // Android can recreate this screen after killing the app and its guest.
+        if (guest.state() == Guest.State.STOPPED) finish();
+    }
+
+    private boolean touch(View v, MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) pointer = event.getPointerId(0);
+        int index = event.findPointerIndex(pointer);
+        if (index < 0) return true;
+        String kind;
+        if (action == MotionEvent.ACTION_DOWN) kind = "down";
+        else if (action == MotionEvent.ACTION_MOVE) kind = "move";
+        else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+                && event.getActionIndex() == index) kind = "up";
+        else if (action == MotionEvent.ACTION_CANCEL) kind = "cancel";
+        else return true;
+        if (kind.equals("up") || kind.equals("cancel")) pointer = -1;
+        if (kind.equals("cancel")) {
+            guest.input(kind);
+            return true;
+        }
+        int x = Math.max(0, Math.min(Guest.WIDTH - 1, (int) (event.getX(index) * Guest.WIDTH / v.getWidth())));
+        int y = Math.max(0, Math.min(Guest.HEIGHT - 1, (int) (event.getY(index) * Guest.HEIGHT / v.getHeight())));
+        guest.input(kind + " " + x + " " + y + " " + (event.getEventTime() - event.getDownTime()));
+        return true;
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        Surface surface = holder.getSurface();
+        drawing = true;
+        guest.redraw();
+        renderer = new Thread(() -> {
+            while (drawing) {
+                try {
+                    if (!guest.present(surface)) Thread.sleep(4);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "uml-screen");
+        renderer.start();
+    }
+
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        drawing = false;
+        // Don't leave the guest holding a finger down.
+        if (pointer != -1) guest.input("cancel");
+        pointer = -1;
+        // The surface must not be used after this returns.
+        boolean interrupted = false;
+        while (renderer.isAlive()) try {
+            renderer.join();
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    @Override protected void onDestroy() {
+        guest.remove(listener);
+        super.onDestroy();
+    }
+}

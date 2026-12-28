@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Package UML and its helpers as one app that does not need Termux to run.
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="$PREFIX/bin:$PATH"
+sdk=${ANDROID_JAR:-${ANDROID_HOME:-$HOME/android-sdk}/platforms/android-36/android.jar}
+ndk=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64
+out=$PWD/build/app
+rm -rf "$out"/{classes,dex,apk,guest}
+mkdir -p "$out"/{classes,dex,guest,setup} "$out"/apk/{assets/guest,lib/arm64-v8a} "$out"/check/dev
+lib=$out/apk/lib/arm64-v8a
+
+install -m755 build/binder/libvmlinux.so build/binder/libuml-stub.so "$lib/"
+install -m755 build/passt/passt "$lib/libpasst.so"
+clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
+    -L"$ndk/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -Wall -Wextra -Werror \
+    -Wl,-z,max-page-size=16384 app/native.c -landroid -o "$lib/libumlapp.so"
+clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
+    -L"$ndk/lib/clang/18/lib/linux/aarch64" -static -Os -Wall -Wextra -Werror \
+    init.c -o "$out/check/init"
+(cd "$out/check" && printf 'dev\ninit\n' | cpio --quiet -o -H newc --owner=0:0) > "$out/apk/assets/check.cpio"
+
+clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
+    -L"$ndk/lib/clang/18/lib/linux/aarch64" -static -O2 -Wall -Wextra -Werror \
+    app/setup.c -lz -o "$out/setup/init"
+(cd "$out/setup" && echo init | cpio --quiet -o -H newc --owner=0:0) > "$out/apk/assets/setup.cpio"
+truncate -s 3G "$out/empty.img"
+mkfs.ext4 -q -F -m 0 "$out/empty.img"
+python3 app/sparse.py "$out/empty.img" "$out/apk/assets/empty.bin"
+rm "$out/empty.img"
+
+guest=$out/apk/assets/guest
+clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
+    -L"$ndk/lib/clang/18/lib/linux/aarch64" -static -Os -Wall -Wextra -Werror \
+    android/userdata-init.c -o "$guest/uml-init"
+cp android/display.sh "$guest/uml-display.sh"
+cp android/boot-probe.rc "$guest/uml-boot-probe.rc"
+echo '<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>' \
+    > "$guest/uml-bluetooth.xml"
+javac -Xlint:-options --release 11 -classpath "$sdk" -d "$out/guest" android/GuestDisplay.java
+d8 --min-api 31 --lib "$sdk" --output "$guest/uml-display.jar" "$out"/guest/*.class
+# The app reinstalls these files into an existing system disk when they change.
+(cd "$guest" && cat uml-* | sha256sum | cut -c1-16) > "$out/version"
+mv "$out/version" "$guest/version"
+
+aapt2 link -I "$sdk" --manifest app/AndroidManifest.xml -A "$out/apk/assets" -o "$out/unsigned.apk"
+javac -Xlint:-options --release 11 -classpath "$sdk" -d "$out/classes" app/src/*.java
+d8 --min-api 29 --lib "$sdk" --output "$out/dex" "$out"/classes/dev/rajab/umlapp/*.class
+(cd "$out/dex" && zip -q ../unsigned.apk classes.dex)
+(cd "$out/apk" && zip -qr ../unsigned.apk lib)
+key=$HOME/.android/debug.keystore
+if [[ ! -f $key ]]; then
+    mkdir -p "$HOME/.android"
+    keytool -genkeypair -keystore "$key" -storepass android -keypass android \
+        -alias androiddebugkey -dname 'CN=Android Debug' -keyalg RSA -validity 10000
+fi
+apksigner sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
+    --out "$out/uml-android.apk" "$out/unsigned.apk"
+apksigner verify "$out/uml-android.apk"
+echo "$out/uml-android.apk"

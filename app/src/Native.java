@@ -1,0 +1,26 @@
+package dev.rajab.umlapp;
+
+import android.view.Surface;
+
+import java.io.IOException;
+
+final class Native {
+    static {
+        System.loadLibrary("umlapp");
+    }
+
+    private Native() {}
+
+    static native int memfd(String name, long size) throws IOException;
+    static native int spawn(String[] argv, String[] env, String dir, int output, int[] keep)
+            throws IOException;
+    static native int waitFor(int pid);
+    static native boolean within(int tid, long mask);
+    static native void pin(int tid, long mask);
+    static native int[] pair() throws IOException;
+    static native void close(int fd);
+    static native String mconsole(String socket, String command) throws IOException;
+    static native long map(int fd) throws IOException;
+    static native void unmap(long frame);
+    static native boolean present(Surface surface, long frame);
+}

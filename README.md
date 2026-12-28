@@ -92,6 +92,40 @@ every Android app a graceful shutdown; save your work first. After a host
 kill the launcher runs `e2fsck -p` to replay the journal and refuses to
 reformat a damaged image. Keep enough free phone storage for disk growth.
 
+## Standalone app
+
+`bash build-app.sh` packages UML, passt and a small setup guest as
+`build/app/uml-android.apk`, a 10 MB app that needs neither Termux nor root to
+run. Build the kernel and passt first. It needs the tools listed above plus
+`aapt2`, `d8`, `apksigner`, a JDK, `zip` and the `android-36` platform JAR.
+
+- **Check this phone** boots a tiny guest inside the app for a few seconds.
+- **Set up Android** downloads the pinned ReDroid layer (about 580 MB) from
+  Docker Hub, checks its hash and unpacks it. This needs about 2.8 GB free. To
+  work offline, put the layer at
+  `/sdcard/Android/data/dev.rajab.umlapp/files/layer.tar.gz` with adb, creating
+  the folder if needed. Delete it afterwards to free the space.
+- **Start** runs Android as a foreground service, so it continues while the app
+  is minimized. **Stop** saves `/data` before halting.
+- **Reset** erases the guest's data. **Remove** also deletes its system.
+
+The app keeps its own copy of everything in private storage and does not share
+data with guests started from Termux. Uninstalling it deletes the guest. Run
+one Android guest at a time: each uses 1 GiB of RAM.
+
+Android normally kills apps' child processes beyond 32 in total, and this guest
+uses about 75. Turn on **Disable child process restrictions** in Developer
+options. Turning Developer options off undoes that.
+
+For tests, adb can control it without the screen. The first start also runs
+setup, including the download, without asking:
+
+```sh
+adb shell am start-foreground-service -n dev.rajab.umlapp/.GuestService
+adb shell am startservice -n dev.rajab.umlapp/.GuestService -a stop
+adb logcat -s UmlGuest
+```
+
 ## Native Android screen
 
 UML Display is a small companion APK, not a standalone VM. Termux boots the
