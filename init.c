@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <linux/android/binder.h>
 #include <linux/bpf.h>
+#include <linux/userfaultfd.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -134,6 +135,32 @@ static int probe_disk(void) {
         return 1;
     }
     return 0;
+}
+
+/* ART requires missing-page handling with UFFD_FEATURE_SIGBUS, not just the syscall. */
+static int probe_uffd(void) {
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (!pid) {
+        int fd = syscall(SYS_userfaultfd, O_CLOEXEC | UFFD_USER_MODE_ONLY);
+        struct uffdio_api api = {.api = UFFD_API, .features = UFFD_FEATURE_SIGBUS};
+        if (fd < 0 || ioctl(fd, UFFDIO_API, &api) || !(api.features & UFFD_FEATURE_SIGBUS))
+            _exit(1);
+        long page = sysconf(_SC_PAGESIZE);
+        volatile char *p = mmap(NULL, page * 2, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) _exit(2);
+        struct uffdio_register reg = {.range = {.start = (uintptr_t)p, .len = page * 2},
+                                      .mode = UFFDIO_REGISTER_MODE_MISSING};
+        struct uffdio_zeropage zero = {.range = {.start = (uintptr_t)p, .len = page}};
+        if (ioctl(fd, UFFDIO_REGISTER, &reg) || ioctl(fd, UFFDIO_ZEROPAGE, &zero))
+            _exit(3);
+        if (p[0]) _exit(4);
+        p[page] = 1;  /* The unpopulated page must signal SIGBUS. */
+        _exit(5);
+    }
+    int status;
+    return waitpid(pid, &status, 0) != pid || !WIFSIGNALED(status) || WTERMSIG(status) != SIGBUS;
 }
 
 static int probe_ashmem(void) {
@@ -481,6 +508,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/hwbinder");
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--uffd"))
+            printf("probe: userfaultfd %s\n", probe_uffd() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--ashmem"))
             printf("probe: ashmem %s\n", probe_ashmem() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bpf"))
