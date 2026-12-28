@@ -27,7 +27,7 @@ ndk=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}
 toolchain=$ndk/toolchains/llvm/prebuilt/linux-x86_64
 clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
     -L"$toolchain/lib/clang/18/lib/linux/aarch64" \
-    -static -Os -Wall -Wextra -Werror ../init.c -o root/init
+    -static -Os -Wall -Wextra -Werror ../init.c ../android/gpu_guest.c -o root/init
 (cd root && printf 'dev\ninit\n' | cpio -o -H newc --owner=0:0) > init.cpio
 disk=()
 args=()
@@ -35,6 +35,21 @@ launcher=()
 if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
     args=(-- "$1")
     launcher=(python3 -B ../android/probe_display.py)
+fi
+if [[ ${1:-} == --gpu ]]; then
+    [[ -f virgl/libvirglrenderer.so ]] || bash ../build-virgl.sh
+    clang --target=aarch64-linux-android29 --sysroot="$toolchain/sysroot" \
+        -L"$toolchain/lib/clang/18/lib/linux/aarch64" -fPIE -pie -O2 -Wall -Wextra -Werror \
+        -Ivirgl ../android/gpu_device.c -o virgl/gpu_device
+    export UML_RAM_MEMFD=1
+    socket=$work/run/gpu.sock
+    rm -f "$socket"
+    virgl/gpu_device "$work/virgl/libvirglrenderer.so" "$socket" > gpu.log 2>&1 &
+    helper=$!
+    trap 'kill "$helper" 2>/dev/null || true' EXIT
+    for _ in {1..100}; do [[ -S $socket ]] && break; sleep .05; done
+    disk=("virtio_uml.device=$socket:16")
+    args=(-- --gpu)
 fi
 case ${1:-} in
     --jit|--clock|--ashmem|--bpf|--uffd) args=(-- "$1") ;;
@@ -71,3 +86,8 @@ if [[ ${1:-} == --uffd ]]; then grep -q 'probe: userfaultfd PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
 if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi
 if [[ ${1:-} == --disk ]]; then grep -q 'probe: ext4 PASS' boot.log; fi
+if [[ ${1:-} == --gpu ]]; then
+    # Without a connection the helper never exits, so look at the guest first.
+    grep -q 'probe: gpu PASS' boot.log || { cat gpu.log; exit 1; }
+    wait "$helper" || { cat gpu.log; exit 1; }
+fi

@@ -110,7 +110,7 @@ if [[ ${1:-} == --check-patches ]]; then
     exit 0
 fi
 export TREE="$work/linux" O="$work/out" ART="$work/artifacts"
-export EXTRA_CONFIG="$TREE/tools/um-arm64/config/docker.config $base/binder.config $base/network.config"
+export EXTRA_CONFIG="$TREE/tools/um-arm64/config/docker.config $base/binder.config $base/network.config $base/gpu.config"
 if $native; then
     mkdir -p "$O" "$ART"
     install -m755 "$base/target-clang.sh" "$work/target-clang"
@@ -118,12 +118,12 @@ if $native; then
         CC="$work/target-clang" HOSTCC=clang HOSTCXX=clang++
         HOSTCFLAGS="--target=aarch64-linux-android34 -I$base/host-include"
         -j"${JOBS:-3}")
-    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || "$base/network.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" || .bpf-patched -nt "$O/.configured" ]]; then
+    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || "$base/network.config" -nt "$O/.configured" || "$base/gpu.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" || .bpf-patched -nt "$O/.configured" ]]; then
         "${kbuild[@]}" defconfig
         bash "$TREE/scripts/config" --file "$O/.config" -e STATIC_LINK -e UML_NET_VECTOR \
             -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE
         bash "$TREE/scripts/kconfig/merge_config.sh" -m -O "$O" "$O/.config" \
-            "$TREE/tools/um-arm64/config/docker.config" "$base/binder.config" "$base/network.config"
+            "$TREE/tools/um-arm64/config/docker.config" "$base/binder.config" "$base/network.config" "$base/gpu.config"
         "${kbuild[@]}" olddefconfig
         touch "$O/.configured"
     fi
@@ -140,7 +140,7 @@ else
 fi
 while IFS= read -r setting; do
     grep -Fxq "$setting" "$O/.config" || { echo "Missing: $setting" >&2; exit 1; }
-done < <(grep -hv '^# [^C]' "$base/binder.config" "$base/network.config")
+done < <(grep -hv '^# [^C]' "$base/binder.config" "$base/network.config" "$base/gpu.config")
 install -Dm755 "$ART/linux-bionic" "$base/build/binder/libvmlinux.so"
 install -Dm755 "$ART/stub_exe_bionic" "$base/build/binder/libuml-stub.so"
 install -m644 "$O/.config" "$base/build/binder/kernel.config"

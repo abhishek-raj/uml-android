@@ -51,7 +51,8 @@ redistributed kernel builds.
 
 Tested on an ARM64 Galaxy S24 FE with Android 17 and Termux. Phones with kernels
 older than 5.9 lack `close_range`; `android/uml-close-range.patch` works around
-that, but has only been tested by hiding newer system calls on the S24 FE. This guest
+that. The app also works on a Galaxy S20 FE 5G with Android 13 and kernel 4.19.
+This guest
 requires a 4 KiB host page size (`getconf PAGE_SIZE` must print `4096`). Use internal
 Termux storage with several GiB free. The host tools target Android API 34.
 The compiler runs on ARM64; only the headers and static libraries from the
@@ -426,6 +427,13 @@ path containing another matching kernel and stub to test those instead.
   then checks each one through copy-on-write, odd-sized unmaps, moves and
   reloads. It also truncates a shared file while another process writes to it.
   Prints how many page faults that took. Set `UML_CPUS=2` to test both CPUs.
+- `bash probe.sh --gpu`: gives the small guest a virtual GPU and draws on the
+  phone's real one. `android/gpu_device.c` is the host side: it receives
+  virtio-gpu commands over vhost-user, reads them straight from guest memory and
+  runs them through virglrenderer. The guest checks the picture's pixels and
+  prints the time for an empty round trip, a busy 1080x2340 frame and copying a
+  frame back. On the S24 FE a frame took 7.5 ms, against 6.7 ms for the same
+  drawing without a guest. **Android guests do not use this yet.**
 - `android/oldhost.c`: runs a command as an older phone would, with every
   system call added after Linux 4.19 missing. `--trap` makes `close_range` raise
   `SIGSYS` instead. It does not imitate other old-kernel differences:

@@ -487,6 +487,16 @@ static int probe_memory(void) {
     return bad | (umount("/mnt") != 0);
 }
 
+int gpu_guest(void);
+
+/* A child, because the shared drawing code exits on failure. */
+static int probe_gpu(void) {
+    int status;
+    pid_t pid = fork();
+    if (!pid) _exit(gpu_guest());
+    return pid < 0 || waitpid(pid, &status, 0) != pid || status;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
@@ -510,6 +520,8 @@ int main(int argc, char **argv) {
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--uffd"))
             printf("probe: userfaultfd %s\n", probe_uffd() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--gpu"))
+            printf("probe: gpu %s\n", probe_gpu() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--ashmem"))
             printf("probe: ashmem %s\n", probe_ashmem() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bpf"))

@@ -43,7 +43,7 @@ clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
     -o "$lib/libuml-gpu.so"
 clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -static -Os -Wall -Wextra -Werror \
-    init.c -o "$out/check/init"
+    init.c android/gpu_guest.c -o "$out/check/init"
 (cd "$out/check" && printf 'dev\ninit\n' | cpio --quiet -o -H newc --owner=0:0) > "$out/apk/assets/check.cpio"
 
 clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
