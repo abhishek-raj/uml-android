@@ -110,6 +110,24 @@ def start_network(passt):
     return process, guest, dns
 
 
+def start_gpu(folder):
+    """Run the guest's virtual GPU on the phone's real one."""
+    path = Path("run/gpu.sock")
+    with open("gpu.log", "wb") as log:
+        process = subprocess.Popen([f"{folder}/gpu_device", f"{folder}/libvirglrenderer.so", path],
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                   start_new_session=True)
+    for _ in range(200):
+        if path.exists():
+            return process
+        if process.poll() is not None:
+            break
+        time.sleep(0.05)
+    process.kill()
+    process.wait()
+    raise SystemExit(f"The GPU helper did not start; see {Path.cwd() / 'gpu.log'}")
+
+
 def run():
     separator = sys.argv.index("--")
     limit = int(sys.argv[2])
@@ -119,7 +137,7 @@ def run():
     verified = False
     cpus = [parse_cpus(option[7:]) for option in options if option.startswith("--cpus=")]
     command = sys.argv[separator + 1:]
-    framebuffer = server = process = wake = passt = guest_net = None
+    framebuffer = server = process = wake = passt = guest_net = gpu = None
     completed = False
     mounted = False
     started = time.monotonic()
@@ -162,6 +180,8 @@ def run():
             command.insert(command.index("--"), f"ssl1=fd:{wake},null")
             inherited.append(wake)
         for option in options:
+            if option.startswith("--gpu="):
+                gpu = start_gpu(option[6:])
             if option.startswith("--passt="):
                 passt, guest_net, dns = start_network(option[8:])
                 inherited.append(guest_net.fileno())
@@ -180,6 +200,15 @@ def run():
                 failure.append(f"network helper exited with status {status}; see build/android/passt.log")
                 stop.set()
 
+        def watch_gpu():
+            status = gpu.wait()
+            # It normally exits when UML does.
+            if not stop.wait(1) and process.poll() is None:
+                failure.append(f"GPU helper exited with status {status}; see build/android/gpu.log")
+                stop.set()
+
+        if gpu:
+            threading.Thread(target=watch_gpu, daemon=True).start()
         if passt:
             threading.Thread(target=watch_network, daemon=True).start()
         if cpus:
@@ -236,6 +265,9 @@ def run():
             framebuffer.close()
         if wake is not None:
             os.close(wake)
+        if gpu:
+            gpu.terminate()
+            gpu.wait()
         if passt:
             guest_net.close()
             passt.terminate()

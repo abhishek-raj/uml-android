@@ -1,4 +1,4 @@
-/* Loads Termux's virglrenderer and starts it on the phone's own OpenGL ES driver. */
+/* Loads virglrenderer and starts it on the phone's own OpenGL ES driver. */
 #pragma once
 #include <dlfcn.h>
 #include <stdarg.h>
@@ -27,8 +27,9 @@ static int virgl_errors;
 
 static void virgl_log(enum virgl_log_level_flags level, const char *message, void *data) {
     (void)data;
-    if (level < VIRGL_LOG_LEVEL_ERROR) return;
-    virgl_errors++;
+    /* VREND_DEBUG=shader and similar settings log below the error level. */
+    if (level < VIRGL_LOG_LEVEL_ERROR && !getenv("VREND_DEBUG")) return;
+    virgl_errors += level == VIRGL_LOG_LEVEL_ERROR;
     printf("virgl: %s%s", message, strchr(message, '\n') ? "" : "\n");
 }
 
@@ -42,8 +43,6 @@ static void *virgl_symbol(void *library, const char *name) {
 }
 
 static void virgl_start(const char *path, int flags, void (*on_fence)(void *, uint32_t)) {
-    /* Termux's build picks its Android mode from the program name when loaded. */
-    setprogname("virgl_test_server_android");
     void *library = dlopen(path, RTLD_NOW);
     if (!library) {
         printf("FAIL: %s\n", dlerror());
@@ -53,9 +52,6 @@ static void virgl_start(const char *path, int flags, void (*on_fence)(void *, ui
     VIRGL_FUNCTIONS(X)
 #undef X
     __typeof__(virgl_set_log_callback) *set_log = virgl_symbol(library, "virgl_set_log_callback");
-    void (*paths)(const char *, const char *, const char *, const char *);
-    *(void **)&paths = virgl_symbol(library, "epoxy_set_library_paths");
-    paths("libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv2.so");
     set_log(virgl_log, NULL, NULL);
     static struct virgl_renderer_callbacks callbacks = {.version = 1};
     callbacks.write_fence = on_fence;

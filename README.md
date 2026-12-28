@@ -105,9 +105,10 @@ reformat a damaged image. Keep enough free phone storage for disk growth.
 
 `bash build-app.sh` packages UML, passt and a small setup guest as
 `build/app/uml-android.apk`, an 11 MB app that needs neither Termux nor root to
-run. Build the kernel and passt first. `build-virgl.sh`, which it runs when needed,
-fetches Termux's virglrenderer 1.3.0 package and checks its hash; the licenses are
-in the app's assets. It needs the tools listed above plus `dpkg`,
+run. Build the kernel and passt first. It runs `build-virgl.sh`, which
+builds virglrenderer 1.3.0 from pinned sources with `android/virgl.patch` and needs
+`ninja` and a Python virtual environment with Meson; the licenses are in the app's
+assets. It needs the tools listed above plus
 `aapt2`, `d8`, `apksigner`, a JDK, `zip` and the `android-36` platform JAR.
 
 - **Check this phone** boots a tiny guest inside the app for a few seconds.
@@ -115,7 +116,7 @@ in the app's assets. It needs the tools listed above plus `dpkg`,
   a guest later. It sends VirGL commands to
   [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) in a
   separate process, checks the pixels, draws straight into an Android screen
-  buffer, and times both at 1080x2340. **Guests do not use the GPU yet**: Android
+  buffer, and times both at 1080x2340. **The app's guests do not use the GPU yet**: Android
   still draws on the CPU. The times leave out Mesa in the guest and the trip out
   of UML, so real apps would be slower.
 - **Version** selects Android 12 (default) or experimental Android 16 while
@@ -306,6 +307,23 @@ It downloads a 578 MiB layer, verifies it, and creates a sparse 3 GiB
 ext4 image with a guest-only init probe. Use `bash boot-android.sh --prepare`
 to prepare the image without starting the guest.
 
+### Drawing on the GPU (experimental)
+
+`bash boot-android.sh --gpu --viewer` runs Android 12 with ReDroid's Mesa driver
+on a virtual GPU, which `android/gpu_device.c` runs on the phone's real one. It is
+off by default, and works only from Termux for now, not in the app.
+
+Scrolling Settings on the S24 FE for 20 seconds, twice in each of three alternating
+pairs of fresh boots, gave 25 to 40 screen updates a second with the GPU and 2 to 19
+without it. The phone was warm and Android was still busy after booting, so expect a
+smaller gap once it settles.
+
+- OpenGL ES only. Vulkan still runs on the CPU.
+- Each finished frame is copied back from the GPU, which is affordable at 480x800
+  but would not be at the phone's full resolution.
+- If the GPU helper stops, the guest stops with it.
+- Tested on Samsung's Xclipse 940 only. Android 16 is not enabled.
+
 For experimental **Android 16** on Termux, rebuild the kernel, then choose one:
 
 ```sh
@@ -433,7 +451,7 @@ path containing another matching kernel and stub to test those instead.
   runs them through virglrenderer. The guest checks the picture's pixels and
   prints the time for an empty round trip, a busy 1080x2340 frame and copying a
   frame back. On the S24 FE a frame took 7.5 ms, against 6.7 ms for the same
-  drawing without a guest. **Android guests do not use this yet.**
+  drawing without a guest.
 - `android/oldhost.c`: runs a command as an older phone would, with every
   system call added after Linux 4.19 missing. `--trap` makes `close_range` raise
   `SIGSYS` instead. It does not imitate other old-kernel differences:

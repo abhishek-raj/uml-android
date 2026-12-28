@@ -33,7 +33,7 @@ install -m755 build/passt/passt "$lib/libpasst.so"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -Wall -Wextra -Werror \
     -Wl,-z,max-page-size=16384 app/native.c -landroid -o "$lib/libumlapp.so"
-[[ -f build/virgl/libvirglrenderer.so ]] || bash build-virgl.sh
+bash build-virgl.sh
 install -m755 build/virgl/libvirglrenderer.so "$lib/"
 mkdir -p "$out/apk/assets/licenses"
 install -m644 build/virgl/licenses/* "$out/apk/assets/licenses/"

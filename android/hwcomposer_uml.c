@@ -19,6 +19,7 @@
 enum { WIDTH = 480, HEIGHT = 800, FRAME_SIZE = WIDTH * HEIGHT * 4, PAGE = 4096 };
 enum { FRAMEBUFFER, OVERLAY, BACKGROUND, FRAMEBUFFER_TARGET };
 enum { SKIP_LAYER = 1, BLEND_NONE = 0x100, BLEND_PREMULTIPLIED = 0x105, GRALLOC_MAGIC = 0x3141592 };
+enum { GBM_MAGIC = 0x60585350, FORMAT_RGBA = 1, FORMAT_RGBX = 2, READ_OFTEN = 3 };
 #define LOG(...) __android_log_print(ANDROID_LOG_ERROR, "hwcomposer-uml", __VA_ARGS__)
 
 /* The parts used here of hardware.h, hwcomposer.h and gralloc's private handle. */
@@ -34,6 +35,18 @@ struct buffer {
     int version, fds, ints, fd, magic, flags;
     unsigned size, offset;
     const uint8_t *base;
+};
+/* The start of gbm_gralloc's private handle, for buffers on the GPU. */
+struct gpu_buffer {
+    int version, fds, ints, fd, magic, handle_version;
+    unsigned width, height, format, usage, stride;
+};
+struct gralloc {
+    struct module common;
+    int (*add)(const struct gralloc *, const void *);
+    int (*remove)(const struct gralloc *, const void *);
+    int (*lock)(const struct gralloc *, const void *, int, int, int, int, int, void **);
+    int (*unlock)(const struct gralloc *, const void *);
 };
 struct layer {
     int32_t type;
@@ -104,6 +117,32 @@ static void *sender(void *unused) {
         publish();
     }
     return NULL;
+}
+
+/* Copies a finished frame from the GPU. Android composed it, so it covers the screen. */
+static int copy_gpu(const struct buffer *handle) {
+    static const struct gralloc *gralloc;
+    static int reported;
+    const struct gpu_buffer *b = (const void *)handle;
+    if (!gralloc) {
+        void *so = dlopen("/vendor/lib64/hw/gralloc.gbm.so", RTLD_NOW);
+        gralloc = so ? dlsym(so, "HMI") : NULL;
+    }
+    void *mapped = NULL;
+    int status = -EINVAL;
+    if (gralloc && b->width == WIDTH && b->height == HEIGHT && b->stride >= WIDTH * 4 &&
+        (b->format == FORMAT_RGBA || b->format == FORMAT_RGBX))
+        status = gralloc->lock(gralloc, b, READ_OFTEN, 0, 0, WIDTH, HEIGHT, &mapped);
+    if (status || !mapped) {
+        if (!reported++)
+            LOG("cannot read GPU buffer %ux%u format %u stride %u: %d", b->width, b->height,
+                b->format, b->stride, status);
+        return 0;
+    }
+    for (int y = 0; y < HEIGHT; ++y)
+        memcpy(staging + y * WIDTH, (const uint8_t *)mapped + (size_t)y * b->stride, WIDTH * 4);
+    gralloc->unlock(gralloc, b);
+    return 1;
 }
 
 static const uint8_t *pixels(const struct layer *l, size_t size) {
@@ -179,6 +218,8 @@ static int compose(const struct contents *screen) {
         }
     }
     if (!overlays) {
+        if (target && target->buffer && target->buffer->magic == GBM_MAGIC)
+            return copy_gpu(target->buffer);
         const uint8_t *from = target ? pixels(target, FRAME_SIZE) : NULL;
         if (from) memcpy(staging, from, FRAME_SIZE);
         return from != NULL;

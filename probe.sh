@@ -37,10 +37,7 @@ if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
     launcher=(python3 -B ../android/probe_display.py)
 fi
 if [[ ${1:-} == --gpu ]]; then
-    [[ -f virgl/libvirglrenderer.so ]] || bash ../build-virgl.sh
-    clang --target=aarch64-linux-android29 --sysroot="$toolchain/sysroot" \
-        -L"$toolchain/lib/clang/18/lib/linux/aarch64" -fPIE -pie -O2 -Wall -Wextra -Werror \
-        -Ivirgl ../android/gpu_device.c -o virgl/gpu_device
+    bash ../build-virgl.sh
     export UML_RAM_MEMFD=1
     socket=$work/run/gpu.sock
     rm -f "$socket"

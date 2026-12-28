@@ -9,12 +9,14 @@ umask 077
 mode=
 storage=
 version=12
+gpu=0
 for option in "$@"; do
     case $option in
         --android16) version=16 ;;
+        --gpu) gpu=1 ;;
         --viewer|--surface|--prepare) [[ -z $mode ]] || exit 2; mode=$option ;;
         --persistent|--disposable) [[ -z $storage ]] || exit 2; storage=$option ;;
-        *) echo "Usage: bash boot-android.sh [--android16] [--prepare|--viewer|--surface] [--persistent|--disposable]" >&2; exit 2 ;;
+        *) echo "Usage: bash boot-android.sh [--android16] [--gpu] [--prepare|--viewer|--surface] [--persistent|--disposable]" >&2; exit 2 ;;
     esac
 done
 if [[ -z $storage ]]; then
@@ -41,6 +43,14 @@ if [[ $version == 16 ]]; then
         fi
         UML_RAM_MB=${UML_RAM_MB:-1536}
     fi
+fi
+if (( gpu )); then
+    if [[ $version != 12 || ${UML_DISPLAY:-direct} != direct || ${UML_FORMAT:-shm} != shm ]]; then
+        echo "--gpu needs Android 12, UML_DISPLAY=direct and UML_FORMAT=shm." >&2
+        exit 2
+    fi
+    bash "$base/build-virgl.sh"
+    export UML_RAM_MEMFD=1
 fi
 mkdir -p "$work"/{run,share}
 cd "$work"
@@ -243,6 +253,12 @@ fi
 rm -rf run
 mkdir run
 ulimit -c 0
+graphics=(androidboot.redroid_gpu_mode=guest)
+if (( gpu )); then
+    graphics=(androidboot.redroid_gpu_mode=host androidboot.redroid_gpu_node=/dev/dri/renderD128)
+    net+=("--gpu=$base/build/virgl")
+    disk+=("virtio_uml.device=$work/run/gpu.sock:16")
+fi
 python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${checks[@]}" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
     "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=$spin" "ncpus=${UML_CPUS:-2}" umid=android \
@@ -250,7 +266,7 @@ python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${c
     "stub_exe=$kernel/libuml-stub.so" "ubd0=$overlay/disk.cow,$work/root.img" \
     root=/dev/ubda rootfstype=ext4 rw con=null con0=null,fd:1 ssl=null \
     panic=1 printk.devkmsg=on ignore_loglevel "init=$init" -- qemu=1 androidboot.hardware=redroid \
-    androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
+    androidboot.use_memfd=1 "${graphics[@]}" \
     androidboot.redroid_width=480 androidboot.redroid_height=800 \
     androidboot.redroid_dpi=160 "androidboot.redroid_fps=$fps" \
     "androidboot.uml_bluetooth=$bluetooth" \
