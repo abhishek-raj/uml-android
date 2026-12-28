@@ -179,6 +179,7 @@ final class Guest {
             int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
             Log.i(TAG, "Using " + memory + " MB and " + settings.cores() + " cores");
             Uml guest = new Uml(context, image.dir, Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
+                    "mutex.turnstile_spin=" + (settings.sleepOnContention() ? 0 : 1),
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
                     "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "uml_input_fd=" + input[1],

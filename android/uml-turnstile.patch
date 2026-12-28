@@ -1,0 +1,23 @@
+--- a/kernel/locking/mutex.c
++++ b/kernel/locking/mutex.c
+@@ -328,3 +328,9 @@
++#ifdef CONFIG_UML_ARM64
++#include <linux/moduleparam.h>
++static bool turnstile_spin = true;
++module_param(turnstile_spin, bool, 0644);
++#endif
++
+ /*
+  * Trylock variant that returns the owning task on failure.
+  */
+@@ -476,1 +482,10 @@ mutex_optimistic_spin(...)
+ {
++#ifdef CONFIG_UML_ARM64
++	/*
++	 * The owner can be waiting on the host for a userspace stub while
++	 * still marked on_cpu in UML. Spinning can burn a whole guest CPU.
++	 */
++	if (current->mm && lock == &current->mm->context.turnstile &&
++	    !READ_ONCE(turnstile_spin))
++		return false;
++#endif

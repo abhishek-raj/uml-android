@@ -55,6 +55,14 @@ final class Settings {
         saved.edit().putInt("cores", count).apply();
     }
 
+    boolean sleepOnContention() {
+        return saved.getBoolean("sleep_on_contention", false);
+    }
+
+    void setSleepOnContention(boolean sleep) {
+        saved.edit().putBoolean("sleep_on_contention", sleep).apply();
+    }
+
     /** Whether Android draws every frame itself, instead of the faster display driver. */
     boolean compatible() {
         return saved.getBoolean("compatible_graphics", false);

@@ -114,6 +114,11 @@ run. Build the kernel and passt first. It needs the tools listed above plus
 - **CPU cores** sets one to four virtual CPUs. The default is two. Threads of the
   same guest app still take turns, so more cores only help when several apps or
   services are busy.
+- **CPU waiting** appears with two or more virtual CPUs. **Standard** keeps
+  the original behavior. **Sleep** skips optimistic spinning when threads of
+  one guest process contend for its UML userspace lock. This may save CPU time
+  but can cost frames while scrolling. It does not suspend the guest, change
+  other mutexes, or affect the separate `seccomp_spin` setting.
 - **Graphics** switches between **Fast** and **Compatible**, the older and slower
   screen path, for the next start. Use it if the screen looks wrong.
 - Both graphics modes send touches and keys through a shared queue. A socket

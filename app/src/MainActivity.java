@@ -21,7 +21,7 @@ public final class MainActivity extends Activity {
     private Guest guest;
     private Settings settings;
     private TextView status, warning, output;
-    private Button main, stop, memory, cores, graphics, reset, check;
+    private Button main, stop, memory, cores, waiting, graphics, reset, check;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
     static String describe(Guest guest) {
@@ -72,6 +72,7 @@ public final class MainActivity extends Activity {
         stop = button(root, "Stop Android", v -> guest.stop());
         memory = button(root, "", v -> chooseMemory());
         cores = button(root, "", v -> chooseCores());
+        waiting = button(root, "", v -> chooseWaiting());
         graphics = button(root, "", v -> chooseGraphics());
         reset = button(root, "Reset Android…", v -> confirmReset());
         check = button(root, "Check this phone", v -> check());
@@ -112,6 +113,8 @@ public final class MainActivity extends Activity {
         stop.setEnabled(state != Guest.State.STOPPING);
         memory.setText("Memory: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
         cores.setText("CPU cores: " + settings.cores());
+        waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
+        waiting.setVisibility(stopped && settings.cores() > 1 ? View.VISIBLE : View.GONE);
         graphics.setText(settings.compatible() ? "Graphics: Compatible" : "Graphics: Fast");
         for (Button option : new Button[]{memory, cores, graphics})
             option.setVisibility(stopped ? View.VISIBLE : View.GONE);
@@ -186,6 +189,13 @@ public final class MainActivity extends Activity {
             if (Settings.CORES[i] == settings.cores()) selected = i;
         }
         choose("CPU cores for Android", names, selected, i -> settings.setCores(Settings.CORES[i]));
+    }
+
+    private void chooseWaiting() {
+        choose("When threads of one app compete", new String[]{
+                "Standard: briefly wait on the CPU",
+                "Sleep: may use less CPU, but scrolling can be slower"},
+                settings.sleepOnContention() ? 1 : 0, i -> settings.setSleepOnContention(i == 1));
     }
 
     private void chooseGraphics() {
