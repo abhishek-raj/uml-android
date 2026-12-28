@@ -90,6 +90,23 @@ int gpu_guest(void) {
     check("Guest drawing", pixels, W, 1);
     printf("probe: gpu picture correct\n");
 
+    /* Another program's new context must not redirect this one's drawing. */
+    clear(0, 0, 0);
+    submit(both, 2);
+    finish(screen);
+    int first = gpu;
+    gpu = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+    if (gpu < 0) fail("second guest GPU context: %s", strerror(errno));
+    create(TARGET_BUFFER, R8, BIND_VERTEX, 4096, 1, 4096);
+    int second = gpu;
+    gpu = first;
+    picture();
+    submit(both, 2);
+    finish(screen);
+    read_back(screen);
+    check("Drawing beside another program", pixels, W, 1);
+    close(second);
+
     for (int i = 0; i < TRIPS; ++i) {
         double start = now();
         put(0);

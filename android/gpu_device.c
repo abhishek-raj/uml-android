@@ -269,6 +269,11 @@ static void handle(struct request *request) {
         result = VIRTIO_GPU_RESP_ERR_UNSPEC;
     if (request->too_long) result = VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY;
     uint32_t context = command.hdr.ctx_id;
+    /* Some commands, such as creating a context, leave another program's OpenGL state
+     * current without virglrenderer noticing. Only drawing commands reliably don't. */
+    static bool drawing;
+    if (!drawing || command.hdr.type != VIRTIO_GPU_CMD_SUBMIT_3D) virgl.force_ctx_0();
+    drawing = command.hdr.type == VIRTIO_GPU_CMD_SUBMIT_3D;
     if (result == VIRTIO_GPU_RESP_OK_NODATA) switch (command.hdr.type) {
     case VIRTIO_GPU_CMD_GET_CAPSET_INFO:
         reply.capset_info.capset_id = command.capset_info.capset_index ? VIRTIO_GPU_CAPSET_VIRGL2

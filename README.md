@@ -325,6 +325,8 @@ smaller gap once it settles.
 - Each finished frame is copied back from the GPU, which is affordable at 480x800
   but would not be at the phone's full resolution.
 - If the GPU helper stops, the guest stops with it.
+- YouTube in Android 12's WebView browser drew and played correctly with 1.5 GB of
+  guest memory. With 1 GB Android ran out of memory and the page did not load fully.
 - Tested on Samsung's Xclipse 940 only, from Termux. Android 16 drew its home
   screen, app drawer and quick settings correctly in five boots in a row, but its
   speed was not compared.
