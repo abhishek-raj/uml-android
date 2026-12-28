@@ -39,7 +39,7 @@ if [[ ! -f .patched ]]; then
                     arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h \
                     arch/arm64/um/vdso/Makefile arch/arm64/um/vdso/vdso.lds.S arch/arm64/um/vdso/vma.c \
                     arch/um/include/shared/os.h arch/um/os-Linux/time.c kernel/locking/mutex.c \
-                    mm/Makefile mm/shmem.c; do
+                    mm/Makefile mm/shmem.c arch/arm64/um/Makefile arch/arm64/net/bpf_jit_comp.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -81,7 +81,7 @@ mkdir -p android-shim
 (
     cd android-shim
     while read -r digest file; do
-        if ! echo "$digest  $file" | sha256sum -c --status; then
+        if [[ ! -f $file ]] || ! echo "$digest  $file" | sha256sum -c --status; then
             curl -fsSL "$shim/$file?format=TEXT" | base64 -d > "$file.part"
             echo "$digest  $file.part" | sha256sum -c -
             mv "$file.part" "$file"
@@ -93,6 +93,11 @@ if [[ ! -f .ashmem-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-ashmem.patch"
     touch .ashmem-patched
 fi
+if [[ ! -f .bpf-patched ]]; then
+    patch --batch --forward -F0 -d linux -p1 < "$base/android/uml-bpf.patch"
+    touch .bpf-patched
+fi
+python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h
 if [[ ${1:-} == --check-patches ]]; then
@@ -107,7 +112,7 @@ if $native; then
         CC="$work/target-clang" HOSTCC=clang HOSTCXX=clang++
         HOSTCFLAGS="--target=aarch64-linux-android34 -I$base/host-include"
         -j"${JOBS:-3}")
-    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || "$base/network.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" ]]; then
+    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || "$base/network.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" || .bpf-patched -nt "$O/.configured" ]]; then
         "${kbuild[@]}" defconfig
         bash "$TREE/scripts/config" --file "$O/.config" -e STATIC_LINK -e UML_NET_VECTOR \
             -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE

@@ -2,6 +2,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/android/binder.h>
+#include <linux/bpf.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -144,6 +146,48 @@ static int probe_ashmem(void) {
                  ioctl(fd, _IO(0x77, 6)) != (PROT_READ | PROT_EXEC) ||
                  ioctl(fd, _IOW(0x77, 5, unsigned long), PROT_READ | PROT_WRITE) != -1 ||
                  errno != EINVAL;
+    close(fd);
+    return failed;
+}
+
+/* Android 16's NetBpfLoad requires native code, not just interpreter support. */
+static int probe_bpf(void) {
+    mkdir("/proc", 0555);
+    if (mount("proc", "/proc", "proc", 0, NULL)) return 1;
+    int enable = open("/proc/sys/net/core/bpf_jit_enable", O_WRONLY);
+    if (enable < 0 || write(enable, "1", 1) != 1 || close(enable)) {
+        perror("probe: enable BPF JIT");
+        return 1;
+    }
+    const struct bpf_insn insns[] = {
+        {.code = BPF_JMP | BPF_CALL, .imm = BPF_FUNC_get_smp_processor_id},
+        {.code = BPF_ALU64 | BPF_ADD | BPF_K, .dst_reg = BPF_REG_0, .imm = 42},
+        {.code = BPF_JMP | BPF_EXIT},
+    };
+    union bpf_attr load = {
+        .prog_type = BPF_PROG_TYPE_SOCKET_FILTER,
+        .insns = (uintptr_t)insns, .insn_cnt = sizeof(insns) / sizeof(insns[0]),
+        .license = (uintptr_t)"GPL",
+    };
+    int fd = syscall(SYS_bpf, BPF_PROG_LOAD, &load, sizeof(load));
+    if (fd < 0) {
+        perror("probe: load BPF");
+        return 1;
+    }
+    struct bpf_prog_info info = {};
+    union bpf_attr query = {.info = {.bpf_fd = fd, .info_len = sizeof(info), .info = (uintptr_t)&info}};
+    unsigned char packet[64] = {};
+    union bpf_attr run = {.test = {.prog_fd = fd, .data_in = (uintptr_t)packet,
+                                   .data_size_in = sizeof(packet), .repeat = 1}};
+    /* The tiny initramfs has no sysfs for libc's online CPU count. */
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    int failed = sched_getaffinity(0, sizeof(allowed), &allowed) ||
+                 syscall(SYS_bpf, BPF_OBJ_GET_INFO_BY_FD, &query, sizeof(query)) ||
+                 !info.jited_prog_len || syscall(SYS_bpf, BPF_PROG_TEST_RUN, &run, sizeof(run)) ||
+                 run.test.retval < 42 || run.test.retval - 42 >= CPU_SETSIZE ||
+                 !CPU_ISSET(run.test.retval - 42, &allowed);
+    printf("probe: BPF native bytes=%u result=%u\n", info.jited_prog_len, run.test.retval);
     close(fd);
     return failed;
 }
@@ -439,6 +483,8 @@ int main(int argc, char **argv) {
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--ashmem"))
             printf("probe: ashmem %s\n", probe_ashmem() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--bpf"))
+            printf("probe: BPF %s\n", probe_bpf() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--jit"))
             printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--memory")) {

@@ -297,6 +297,14 @@ fresh `/data` can take longer while Android compiles system components.
 `android/uml-mmap.patch` enables Linux's generic top-down
 mmap randomization and the sysctls Android init expects.
 
+Android 16's networking loader needs native eBPF programs. `android/uml-bpf.py`
+adapts the pinned Linux `arch/arm64/net/bpf_jit_comp.c` for an ordinary
+ARM64 process: userspace addresses, portable atomics and kernel helper calls
+instead of privileged CPU registers. It uses UML's instruction-cache flush.
+Classic BPF stays interpreted. Trampolines, exception fixups, private stacks
+and arenas are not supported by this backend. The kernel keeps the interpreter
+available and lets the guest enable JIT compilation via its sysctl.
+
 UML runs on every host core except the slowest cluster when at least four
 faster cores remain. In rotated launches within the same boot on the
 development phone, this was faster and used less CPU than all cores. Set
@@ -361,6 +369,8 @@ path containing another matching kernel and stub to test those instead.
   through a read/execute mapping, and checks that real writes still fault.
 - `bash probe.sh --ashmem`: checks Android's size, name and protection ioctls
   on a guest memfd, including refusal to restore write access.
+- `bash probe.sh --bpf`: enables the guest JIT, checks a socket filter's
+  native code length, runs it and verifies the CPU helper's result.
 - `bash probe.sh --events`: checks the app's frame notifications, idle waits,
   latest-frame delivery and preservation of the displayed buffer.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,

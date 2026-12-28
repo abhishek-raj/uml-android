@@ -1,0 +1,18 @@
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -17,1 +17,2 @@
+-config UML_ARM64
++config UML_ARM64
++	select HAVE_EBPF_JIT
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -20,1 +20,2 @@
+-subarch-$(CONFIG_MODULES) += ../kernel/module.o ../kernel/module-plts.o ../lib/insn.o
++subarch-$(CONFIG_MODULES) += ../kernel/module.o ../kernel/module-plts.o
++obj-$(CONFIG_BPF_JIT) += bpf_jit.o
+@@ -26,1 +27,4 @@
+-obj-$(CONFIG_MODULES) += patching.o
++ifneq ($(filter y,$(CONFIG_MODULES) $(CONFIG_BPF_JIT)),)
++subarch-y += ../lib/insn.o
++obj-y += patching.o
++endif
