@@ -3,21 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 base=$PWD
 kernel=$base/build/binder
-work=$base/build/android
-mkdir -p "$work"/{run,share}
-cd "$work"
 export PATH="$PREFIX/bin:$PATH"
 umask 077
-exec 9>boot.lock
-flock -n 9 || { echo "Another guest is using this image" >&2; exit 1; }
 
 mode=
 storage=
+version=12
 for option in "$@"; do
     case $option in
+        --android16) version=16 ;;
         --viewer|--surface|--prepare) [[ -z $mode ]] || exit 2; mode=$option ;;
         --persistent|--disposable) [[ -z $storage ]] || exit 2; storage=$option ;;
-        *) echo "Usage: bash boot-android.sh [--prepare|--viewer|--surface] [--persistent|--disposable]" >&2; exit 2 ;;
+        *) echo "Usage: bash boot-android.sh [--android16] [--prepare|--viewer|--surface] [--persistent|--disposable]" >&2; exit 2 ;;
     esac
 done
 if [[ -z $storage ]]; then
@@ -25,9 +22,27 @@ if [[ -z $storage ]]; then
     if [[ $mode == --viewer || $mode == --surface ]]; then storage=--persistent; fi
 fi
 
+work=$base/build/android
+size=3G
+checks=()
+if [[ $version == 16 ]]; then
+    if [[ $storage != --disposable || ( -n $mode && $mode != --prepare ) ]]; then
+        echo "Android 16 supports only disposable headless boots." >&2
+        exit 2
+    fi
+    work=$base/build/android-16
+    size=4G
+    checks=(--verify16)
+    export UML_RAM_MEMFD=1
+fi
+mkdir -p "$work"/{run,share}
+cd "$work"
+exec 9>boot.lock
+flock -n 9 || { echo "Another guest is using this image" >&2; exit 1; }
+
 if [[ ! -f root.img ]]; then
-    python3 "$base/android/fetch.py"
-    truncate -s 3G root.img.part
+    python3 "$base/android/fetch.py" "$version"
+    truncate -s "$size" root.img.part
     "$PREFIX/bin/mkfs.ext4" -q -F -m 0 -d android.tar.gz root.img.part
     mv root.img.part root.img
 fi
@@ -39,6 +54,10 @@ install_guest() {
     debugfs -w -R "write $1 $2" root.img
     debugfs -R "cat $2" root.img | cmp - "$1"
 }
+if [[ $version == 16 ]]; then
+    install_guest "$base/android/verify16.rc" /system/etc/init/uml-verify16.rc
+    install_guest "$base/android/verify16.sh" /system/bin/uml-verify16.sh
+fi
 if [[ ! -f .prepared || root.img -nt .prepared || "$base/android/boot-probe.rc" -nt .prepared || "$base/android/display.sh" -nt .prepared ]]; then
     install_guest "$base/android/display.sh" /system/bin/uml-display.sh
     install_guest "$base/android/boot-probe.rc" /system/etc/init/uml-boot-probe.rc
@@ -91,6 +110,7 @@ if [[ $storage == --persistent ]]; then
 fi
 viewer=()
 limit=${BOOT_TIMEOUT:-480}
+if [[ $version == 16 ]]; then limit=${BOOT_TIMEOUT:-660}; fi
 fps=${UML_FPS:-10}
 display=${UML_DISPLAY:-direct}
 format=${UML_FORMAT:-shm}
@@ -216,7 +236,7 @@ fi
 rm -rf run
 mkdir run
 ulimit -c 0
-python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
+python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${checks[@]}" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
     "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=$spin" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \

@@ -115,6 +115,8 @@ def run():
     limit = int(sys.argv[2])
     options = sys.argv[3:separator]
     persistent = "--persistent" in options
+    verify16 = "--verify16" in options
+    verified = False
     cpus = [parse_cpus(option[7:]) for option in options if option.startswith("--cpus=")]
     command = sys.argv[separator + 1:]
     framebuffer = server = process = wake = passt = guest_net = None
@@ -201,8 +203,14 @@ def run():
                         raise SystemExit("Persistent /data was not mounted")
                     completed = True
                     print(f"Boot completed in {time.monotonic() - started:.1f}s", flush=True)
-                    if not server:
+                    if not server and (not verify16 or verified):
                         stop.set()
+                if verify16 and line.strip() == b"uml-android: Android 16 services passed":
+                    verified = True
+                    if completed:
+                        stop.set()
+                if verify16 and line.startswith(b"uml-android: Android 16 check failed:"):
+                    stop.set()
                 if framebuffer and line.strip() == b"uml-android: shared display failed":
                     raise SystemExit("Shared display failed; see build/android/boot.log")
         status = process.wait()
@@ -213,7 +221,9 @@ def run():
         if status:
             raise SystemExit(f"Guest exited with status {status}")
         if not completed:
-            raise SystemExit("Android did not report boot completion; see build/android/boot.log")
+            raise SystemExit(f"Android did not report boot completion; see {Path.cwd() / 'boot.log'}")
+        if verify16 and not verified:
+            raise SystemExit("Android 16 service check failed; see build/android-16/boot.log")
     finally:
         stop.set()
         if worker:

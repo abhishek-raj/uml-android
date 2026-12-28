@@ -1,0 +1,9 @@
+on property:sys.boot_completed=1
+    start uml-verify16
+
+service uml-verify16 /system/bin/sh /system/bin/uml-verify16.sh
+    disabled
+    oneshot
+    user root
+    group root
+    stdio_to_kmsg

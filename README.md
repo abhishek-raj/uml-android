@@ -286,6 +286,19 @@ It downloads a 578 MiB layer, verifies it, and creates a sparse 3 GiB
 ext4 image with a guest-only init probe. Use `bash boot-android.sh --prepare`
 to prepare the image without starting the guest.
 
+For an experimental **headless** Android 16 boot, rebuild the kernel, then run
+`bash boot-android.sh --android16`. This uses the pinned ReDroid 16 64-only
+ARM64 layer (700 MiB) and a separate sparse 4 GiB disk in `build/android-16/`
+(about 1.6 GiB allocated after unpacking). Allow extra space for the temporary
+overlay. It never attaches Android 12's data. The first boot can take several
+minutes; override the 660-second timeout with `BOOT_TIMEOUT`.
+
+The test waits for SDK 36 to finish booting, checks netd, its pinned allowlist
+filter and SurfaceFlinger, and checks the Ethernet address when networking is
+enabled. It then stops the guest. This does **not** verify a usable UI: the
+Settings window gained focus in testing but captured frames appeared blank.
+The APK, interactive viewers and persistent storage still target Android 12.
+
 The default is two virtual CPUs, 1 GiB guest RAM and software rendering
 at 480x800. The kernel supports up to four CPUs (`UML_CPUS=4`); UML's
 ptrace fallback uses one. ART JIT needs `android/uml-cache-fault.patch`:

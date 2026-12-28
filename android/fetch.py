@@ -1,14 +1,21 @@
-"""Download the single Linux ARM64 layer of ReDroid 12 64-only."""
+"""Download the single Linux ARM64 layer of a pinned 64-only ReDroid image."""
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import sys
 import urllib.request
 
 
 # Docker Hub redroid/redroid:12.0.0_64only-latest, ARM64 manifest
 # sha256:3c7f9450188226bf8042c0159b9b38abe2106f1ceb0dfa45fae1cbc6409cd9bb
-DIGEST = "d84d394d90eb819cc146e8642a7b0d7fb3840fa4f7757c2d101a27fca1473780"
+layers = {
+    "12": "d84d394d90eb819cc146e8642a7b0d7fb3840fa4f7757c2d101a27fca1473780",
+    # 16.0.0_64only-250627, ARM64 manifest
+    # sha256:e194edc99aa364358d1f8c214acb18b6d006c74fa0561f39259a20173ec30b66
+    "16": "efbc1c6b9440932189927a386ba3fc991f8a6b88bb8f56f1fd9b26ee8d7475b6",
+}
+DIGEST = layers[sys.argv[1] if len(sys.argv) > 1 else "12"]
 archive = Path("android.tar.gz")
 source = archive
 if not archive.exists():
