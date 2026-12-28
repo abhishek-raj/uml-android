@@ -51,7 +51,7 @@ final class Guest {
     private int inputFd = -1;
     private final Object frameLock = new Object();
     private volatile State state = State.STOPPED;
-    private volatile String detail = "", error = "";
+    private volatile String detail = "", error = "", notice = "";
     private volatile Uml uml;
     private volatile boolean mounted, booted, stopRequested;
     private volatile Thread worker;
@@ -81,7 +81,7 @@ final class Guest {
         image = forRelease(release);
         context.getSharedPreferences("guest", Context.MODE_PRIVATE)
                 .edit().putInt("selected", release.number).apply();
-        error = "";
+        error = notice = "";
         set(State.STOPPED, "");
     }
 
@@ -95,6 +95,11 @@ final class Guest {
 
     String error() {
         return error;
+    }
+
+    /** Something the user should know about a guest that still runs. */
+    String notice() {
+        return notice;
     }
 
     File console() {
@@ -141,7 +146,7 @@ final class Guest {
 
     private synchronized boolean begin(Task task, Runnable finished) {
         if (state != State.STOPPED || worker != null) return false;
-        error = "";
+        error = notice = "";
         stopRequested = false;
         image.begin();
         set(State.PREPARING, "");
@@ -174,6 +179,7 @@ final class Guest {
         Files.deleteIfExists(cow.toPath());
         mounted = booted = false;
         int frameFd = -1, passt = -1;
+        Gpu gpu = null;
         int[] network = null;
         int[] input = null;
         try (OutputStream log = new FileOutputStream(console())) {
@@ -189,24 +195,38 @@ final class Guest {
             passt = passt(network[1], dns);
             Native.close(network[1]);
             network[1] = -1;
+            Settings.Graphics graphics = settings.graphics();
+            if (graphics == Settings.Graphics.GPU) {
+                gpu = Gpu.start(context, image.dir);
+                if (gpu == null) {
+                    graphics = Settings.Graphics.FAST;
+                    notice = "The GPU could not start, so Android is drawing on the CPU this time.";
+                }
+            }
             List<String> init = new ArrayList<>(Arrays.asList("qemu=1", "androidboot.hardware=redroid",
-                    "androidboot.use_memfd=1", "androidboot.redroid_gpu_mode=guest",
+                    "androidboot.use_memfd=1",
+                    "androidboot.redroid_gpu_mode=" + (gpu != null ? "host" : "guest"),
                     "androidboot.redroid_width=" + WIDTH, "androidboot.redroid_height=" + HEIGHT,
                     "androidboot.redroid_dpi=160", "androidboot.redroid_fps=60",
-                    "androidboot.uml_viewer=1", "androidboot.uml_mirror=1", "androidboot.uml_shm=" + (settings.compatible() ? 1 : 2),
+                    "androidboot.uml_viewer=1", "androidboot.uml_mirror=1",
+                    "androidboot.uml_shm=" + (graphics == Settings.Graphics.COMPATIBLE ? 1 : 2),
                     "androidboot.uml_input=1", "androidboot.uml_persistent=1", "androidboot.uml_net=1",
                     "androidboot.redroid_net_ndns=" + dns.size()));
             for (int i = 0; i < dns.size(); i++)
                 init.add("androidboot.redroid_net_dns" + (i + 1) + "=" + dns.get(i));
+            if (gpu != null) init.add("androidboot.redroid_gpu_node=/dev/dri/renderD128");
             int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
-            Log.i(TAG, image.release + ": using " + memory + " MB and " + settings.cores() + " cores");
-            Uml guest = new Uml(context, image.dir, Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
+            Log.i(TAG, image.release + ": using " + memory + " MB and "
+                    + settings.cores() + " cores, graphics " + graphics);
+            List<String> kernel = new ArrayList<>(Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
                     "mutex.turnstile_spin=" + (settings.sleepOnContention() ? 0 : 1),
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
                     "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "uml_input_fd=" + input[1],
                     "uml_display_fd=" + frameFd, "uml_ready_fd=" + signal,
-                    "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"), init,
+                    "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"));
+            if (gpu != null) kernel.add("virtio_uml.device=" + gpu.socket + ":16");
+            Uml guest = new Uml(context, image.dir, kernel, init,
                     input[1], frameFd, signal, network[0]);
             Native.close(input[1]);
             input[1] = -1;
@@ -228,6 +248,14 @@ final class Guest {
             }, "uml-network");
             watch.setDaemon(true);
             watch.start();
+            if (gpu != null) gpu.onExit(() -> {
+                // It also exits just before a guest that has stopped by itself.
+                SystemClock.sleep(1000);
+                if (uml == guest && !stopRequested) {
+                    error = "The GPU helper stopped. If this happens again, choose Graphics: Fast.";
+                    stop();
+                }
+            });
             int status = guest.read(line -> {
                 try {
                     log.write((line + "\n").getBytes(StandardCharsets.UTF_8));
@@ -248,6 +276,7 @@ final class Guest {
             if (passt > 0) try {
                 Os.kill(passt, OsConstants.SIGTERM);
             } catch (ErrnoException ignored) {}
+            if (gpu != null) gpu.stop();
             if (network != null) for (int fd : network) if (fd >= 0) Native.close(fd);
             synchronized (frameLock) {
                 if (signal >= 0) {

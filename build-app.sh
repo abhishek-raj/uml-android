@@ -28,6 +28,10 @@ if ! grep -aq 'Checking close_range' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for phones with older kernels." >&2
     exit 1
 fi
+if ! grep -qx CONFIG_DRM_VIRTIO_GPU=y build/binder/kernel.config; then
+    echo "Rebuild the UML kernel with bash build-kernel.sh for GPU graphics." >&2
+    exit 1
+fi
 install -m755 build/binder/libvmlinux.so build/binder/libuml-stub.so "$lib/"
 install -m755 build/passt/passt "$lib/libpasst.so"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
@@ -35,6 +39,7 @@ clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
     -Wl,-z,max-page-size=16384 app/native.c -landroid -o "$lib/libumlapp.so"
 bash build-virgl.sh
 install -m755 build/virgl/libvirglrenderer.so "$lib/"
+install -m755 build/virgl/gpu_device "$lib/libuml-gpu-device.so"
 mkdir -p "$out/apk/assets/licenses"
 install -m644 build/virgl/licenses/* "$out/apk/assets/licenses/"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \

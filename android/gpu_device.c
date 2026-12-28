@@ -525,14 +525,16 @@ int main(int argc, char **argv) {
     if (argc != 3) return 2;
     signal(SIGPIPE, SIG_IGN);  /* UML may exit while a command is running. */
     struct sockaddr_un address = {.sun_family = AF_UNIX};
-    if (strlen(argv[2]) >= sizeof(address.sun_path)) stop("the socket path is too long");
-    strcpy(address.sun_path, argv[2]);
+    if (snprintf(address.sun_path, sizeof(address.sun_path), "%s.new", argv[2]) >=
+        (int)sizeof(address.sun_path)) stop("the socket path is too long");
     for (int i = 0; i < QUEUES; ++i) queues[i].kick = queues[i].call = -1;
     virgl_start(argv[1], VIRGL_RENDERER_THREAD_SYNC, on_fence);
     int fence_fd = virgl.get_poll_fd();
     int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    unlink(argv[2]);
-    if (listener < 0 || bind(listener, (void *)&address, sizeof(address)) || listen(listener, 1))
+    unlink(address.sun_path);
+    /* The name appears only once a connection will succeed. */
+    if (listener < 0 || bind(listener, (void *)&address, sizeof(address)) || listen(listener, 1) ||
+        rename(address.sun_path, argv[2]))
         stop("cannot listen: %s", strerror(errno));
     printf("GPU ready%s\n", fence_fd < 0 ? " (polling)" : "");
     int socket = accept4(listener, NULL, NULL, SOCK_CLOEXEC);

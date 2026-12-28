@@ -6,6 +6,16 @@ import android.content.SharedPreferences;
 
 /** The user's choices. Each takes effect the next time Android starts. */
 final class Settings {
+    enum Graphics {
+        GPU("GPU (experimental)"), FAST("Fast"), COMPATIBLE("Compatible");
+
+        final String label;
+
+        Graphics(String label) {
+            this.label = label;
+        }
+    }
+
     /** In MB. 0 chooses from the phone's memory at each start. */
     static final int[] MEMORY = {0, 1024, 1536, 2048, 3072};
     /** The kernel is built for at most four. */
@@ -65,12 +75,15 @@ final class Settings {
         saved.edit().putBoolean("sleep_on_contention", sleep).apply();
     }
 
-    /** Whether Android draws every frame itself, instead of the faster display driver. */
-    boolean compatible() {
-        return !android16 && saved.getBoolean("compatible_graphics", false);
+    /** Android 16 has only been tested with Fast. */
+    Graphics graphics() {
+        if (android16) return Graphics.FAST;
+        if (saved.getBoolean("gpu_graphics", false)) return Graphics.GPU;
+        return saved.getBoolean("compatible_graphics", false) ? Graphics.COMPATIBLE : Graphics.FAST;
     }
 
-    void setCompatible(boolean on) {
-        saved.edit().putBoolean("compatible_graphics", on).apply();
+    void setGraphics(Graphics choice) {
+        saved.edit().putBoolean("gpu_graphics", choice == Graphics.GPU)
+                .putBoolean("compatible_graphics", choice == Graphics.COMPATIBLE).apply();
     }
 }

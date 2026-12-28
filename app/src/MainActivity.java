@@ -109,7 +109,8 @@ public final class MainActivity extends Activity {
         Guest.State state = guest.state();
         boolean stopped = state == Guest.State.STOPPED;
         status.setText(describe(guest));
-        String text = !guest.error().isEmpty() ? guest.error() : childLimit();
+        String text = !guest.error().isEmpty() ? guest.error()
+                : !guest.notice().isEmpty() ? guest.notice() : childLimit();
         warning.setText(text);
         warning.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
         version.setText("Version: " + name);
@@ -123,7 +124,7 @@ public final class MainActivity extends Activity {
         cores.setText("CPU cores: " + settings.cores());
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
         waiting.setVisibility(stopped && settings.cores() > 1 ? View.VISIBLE : View.GONE);
-        graphics.setText(settings.compatible() ? "Graphics: Compatible" : "Graphics: Fast");
+        graphics.setText("Graphics: " + settings.graphics().label);
         graphics.setEnabled(image.release == Image.Release.ANDROID_12);
         for (Button option : new Button[]{memory, cores, graphics})
             option.setVisibility(stopped ? View.VISIBLE : View.GONE);
@@ -229,8 +230,12 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseGraphics() {
-        choose("Graphics", new String[]{"Fast", "Compatible: slower, use it if the screen looks wrong"},
-                settings.compatible() ? 1 : 0, i -> settings.setCompatible(i == 1));
+        choose("Graphics", new String[]{
+                "GPU (experimental): smoother, but apps may look wrong or crash",
+                "Fast: draws on the CPU",
+                "Compatible: slower, use it if the screen looks wrong"},
+                settings.graphics().ordinal(),
+                i -> settings.setGraphics(Settings.Graphics.values()[i]));
     }
 
     private void confirmReset() {
@@ -256,7 +261,7 @@ public final class MainActivity extends Activity {
 
     private void checkGraphics() {
         run(() -> Check.graphics(getApplicationContext(), this::log)
-                ? "This phone's GPU could draw for the guest. Android does not use it yet."
+                ? "This phone's GPU can draw for the guest. To use it, choose Graphics: GPU for Android 12."
                 : "The GPU cannot be used here yet. Android still works without it.");
     }
 

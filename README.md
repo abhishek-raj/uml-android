@@ -112,13 +112,12 @@ assets. It needs the tools listed above plus
 `aapt2`, `d8`, `apksigner`, a JDK, `zip` and the `android-36` platform JAR.
 
 - **Check this phone** boots a tiny guest inside the app for a few seconds.
-- **Check graphics (experimental)** tests whether the phone's GPU could draw for
-  a guest later. It sends VirGL commands to
+- **Check graphics (experimental)** tests whether the phone's GPU can draw for a
+  guest. It sends VirGL commands to
   [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) in a
   separate process, checks the pixels, draws straight into an Android screen
-  buffer, and times both at 1080x2340. **The app's guests do not use the GPU yet**: Android
-  still draws on the CPU. The times leave out Mesa in the guest and the trip out
-  of UML, so real apps would be slower.
+  buffer, and times both at 1080x2340. The times leave out Mesa in the guest and
+  the trip out of UML, so real apps are slower.
 - **Version** selects Android 12 (default) or experimental Android 16 while
   stopped. Switching does not download anything. Each version retains its own
   system, `/data`, RAM and CPU settings. Existing Android 12 installs keep their
@@ -143,9 +142,13 @@ assets. It needs the tools listed above plus
   one guest process contend for its UML userspace lock. This may save CPU time
   but can cost frames while scrolling. It does not suspend the guest, change
   other mutexes, or affect the separate `seccomp_spin` setting.
-- **Graphics** switches Android 12 between **Fast** and **Compatible**, the
-  older and slower screen path. Android 16 requires **Fast**.
-- Both graphics modes send touches and keys through a shared queue. A socket
+- **Graphics** applies to Android 12; Android 16 requires **Fast**, the default,
+  which draws on the CPU. **Compatible** is the older and slower screen path.
+  **GPU (experimental)** draws on the phone's GPU, as described
+  [below](#drawing-on-the-gpu-experimental). If the GPU can't start, Android draws
+  on the CPU for that session and the app says so. If the GPU helper stops later,
+  the app saves `/data` and stops Android.
+- All graphics modes send touches and keys through a shared queue. A socket
   wakes the guest; it skips superseded drag positions without writing event files.
 - **Reset** erases only the selected guest's data. **Remove** also deletes
   its system. Stop the guest before changing versions.
@@ -310,8 +313,8 @@ to prepare the image without starting the guest.
 ### Drawing on the GPU (experimental)
 
 `bash boot-android.sh --gpu --viewer` runs Android 12 with ReDroid's Mesa driver
-on a virtual GPU, which `android/gpu_device.c` runs on the phone's real one. It is
-off by default, and works only from Termux for now, not in the app.
+on a virtual GPU, which `android/gpu_device.c` runs on the phone's real one. In the
+app, choose **Graphics: GPU (experimental)**. It is off by default.
 
 Scrolling Settings on the S24 FE for 20 seconds, twice in each of three alternating
 pairs of fresh boots, gave 25 to 40 screen updates a second with the GPU and 2 to 19
