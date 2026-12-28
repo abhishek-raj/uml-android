@@ -16,12 +16,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 
 public final class MainActivity extends Activity {
     private Guest guest;
     private Settings settings;
     private TextView status, warning, output;
-    private Button version, main, stop, memory, cores, waiting, graphics, reset, check;
+    private Button version, main, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
     static String describe(Guest guest) {
@@ -77,6 +78,7 @@ public final class MainActivity extends Activity {
         graphics = button(root, "", v -> chooseGraphics());
         reset = button(root, "Reset Android…", v -> confirmReset());
         check = button(root, "Check this phone", v -> check());
+        checkGraphics = button(root, "Check graphics (experimental)", v -> checkGraphics());
         output = text(root, 12, Color.rgb(200, 211, 221));
         output.setTypeface(Typeface.MONOSPACE);
         output.setTextIsSelectable(true);
@@ -128,6 +130,7 @@ public final class MainActivity extends Activity {
         reset.setText("Reset " + name + "…");
         reset.setVisibility(stopped && image.installed() ? View.VISIBLE : View.GONE);
         check.setVisibility(stopped ? View.VISIBLE : View.GONE);
+        checkGraphics.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
 
     /** Android normally allows 32 child processes across all apps. The guest needs about 80. */
@@ -247,12 +250,26 @@ public final class MainActivity extends Activity {
     }
 
     private void check() {
+        run(() -> Check.run(getApplicationContext(), this::log)
+                ? "This phone can run UML guests." : "UML does not work here yet.");
+    }
+
+    private void checkGraphics() {
+        run(() -> Check.graphics(getApplicationContext(), this::log)
+                ? "This phone's GPU could draw for the guest. Android does not use it yet."
+                : "The GPU cannot be used here yet. Android still works without it.");
+    }
+
+    private void run(Supplier<String> test) {
         check.setEnabled(false);
+        checkGraphics.setEnabled(false);
         output.setText("");
         new Thread(() -> {
-            boolean passed = Check.run(getApplicationContext(), this::log);
-            log(passed ? "\nThis phone can run UML guests." : "\nUML does not work here yet.");
-            runOnUiThread(() -> check.setEnabled(true));
+            log("\n" + test.get());
+            runOnUiThread(() -> {
+                check.setEnabled(true);
+                checkGraphics.setEnabled(true);
+            });
         }, "uml-check").start();
     }
 

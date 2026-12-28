@@ -103,11 +103,20 @@ reformat a damaged image. Keep enough free phone storage for disk growth.
 ## Standalone app
 
 `bash build-app.sh` packages UML, passt and a small setup guest as
-`build/app/uml-android.apk`, a 10 MB app that needs neither Termux nor root to
-run. Build the kernel and passt first. It needs the tools listed above plus
+`build/app/uml-android.apk`, an 11 MB app that needs neither Termux nor root to
+run. Build the kernel and passt first. `build-virgl.sh`, which it runs when needed,
+fetches Termux's virglrenderer 1.3.0 package and checks its hash; the licenses are
+in the app's assets. It needs the tools listed above plus `dpkg`,
 `aapt2`, `d8`, `apksigner`, a JDK, `zip` and the `android-36` platform JAR.
 
 - **Check this phone** boots a tiny guest inside the app for a few seconds.
+- **Check graphics (experimental)** tests whether the phone's GPU could draw for
+  a guest later. It sends VirGL commands to
+  [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) in a
+  separate process, checks the pixels, draws straight into an Android screen
+  buffer, and times both at 1080x2340. **Guests do not use the GPU yet**: Android
+  still draws on the CPU. The times leave out Mesa in the guest and the trip out
+  of UML, so real apps would be slower.
 - **Version** selects Android 12 (default) or experimental Android 16 while
   stopped. Switching does not download anything. Each version retains its own
   system, `/data`, RAM and CPU settings. Existing Android 12 installs keep their
