@@ -405,7 +405,7 @@
  int syscall_stub_flush(struct mm_id *mm_idp);
 --- a/arch/um/os-Linux/time.c
 +++ b/arch/um/os-Linux/time.c
-@@ -108,6 +108,23 @@
+@@ -108,6 +108,28 @@
  	return timespec_to_ns(&ts);
  }
  
@@ -413,6 +413,7 @@
 +unsigned long long os_suspended_nsecs(void)
 +{
 +	struct timespec before, boot, after;
++	long long slept;
 +	int tries = 10;
 +
 +	/* Being preempted between the reads must not look like a suspend. */
@@ -422,8 +423,12 @@
 +		clock_gettime(CLOCK_MONOTONIC, &after);
 +	} while (timespec_to_ns(&after) - timespec_to_ns(&before) > 1000000 && --tries);
 +
-+	/* If it never settles this is too small, which is the safe direction. */
-+	return timespec_to_ns(&boot) - timespec_to_ns(&after);
++	/*
++	 * If it never settles this is too small, which is the safe direction.
++	 * It is slightly negative on a host that has not slept since it booted.
++	 */
++	slept = timespec_to_ns(&boot) - timespec_to_ns(&after);
++	return slept > 0 ? slept : 0;
 +}
 +
  static __thread int wake_signals;
