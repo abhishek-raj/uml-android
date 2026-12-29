@@ -17,8 +17,10 @@ git apply passt-uml.patch
 # The app needs a phone with 4 KiB pages, like the guest kernel.
 cc="clang --target=aarch64-linux-android29 --sysroot=$toolchain/sysroot"
 cc+=" --start-no-unused-arguments -L$runtime --end-no-unused-arguments"
+# Bionic's allocator and network hooks can make these at any time.
+libc_calls="getrlimit prlimit64 mmap munmap madvise mprotect prctl futex getrandom getpid gettid"
 make CC="$cc -include $base/passt-bionic.h -DHOST_PAGE_SIZE=4096" \
-    VERSION="${passt:0:7}-uml" passt
+    EXTRA_SYSCALLS="$libc_calls" VERSION="${passt:0:7}-uml" passt
 install -Dm755 passt "$base/build/passt/passt"
 install -Dm644 -t "$base/build/passt/licenses" LICENSES/GPL-2.0-or-later.txt LICENSES/BSD-3-Clause.txt
 git archive --format=tar.gz --prefix="passt-${passt:0:7}/" --add-file=passt-uml.patch \

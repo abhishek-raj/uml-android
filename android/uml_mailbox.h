@@ -3,7 +3,11 @@
 #define UML_HEADER 4096
 #define UML_EVENTS 64
 #define UML_EVENT_SIZE 56
-#define UML_FRAME_SIZE (480 * 800 * 4)
+#define UML_WIDTH 480
+#define UML_HEIGHT 800
+#define UML_WIDTH_MM 68
+#define UML_HEIGHT_MM 113
+#define UML_FRAME_SIZE (UML_WIDTH * UML_HEIGHT * 4)
 #define UML_VIDEO_SIZE (UML_HEADER + 3 * UML_FRAME_SIZE)
 #define UML_DIRTY 4
 #define UML_FRONT 1
@@ -17,3 +21,12 @@ struct uml_mailbox {
 	unsigned int head, tail;
 	char events[UML_EVENTS][UML_EVENT_SIZE];
 };
+
+#ifdef __KERNEL__
+/* Draws the next frame and shows it. Fails unless the host uses three frames. */
+int uml_display_publish(void (*draw)(void *frame, void *data), void *data);
+/* Takes one event of at most UML_EVENT_SIZE bytes, if there is one. */
+bool uml_input_next(char *event);
+/* Calls wake, from an interrupt, whenever there may be new events. */
+void uml_input_attach(void (*wake)(void));
+#endif

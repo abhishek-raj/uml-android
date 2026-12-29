@@ -102,6 +102,7 @@ if [[ ! -f .nested-patched ]]; then
 fi
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
+install -C -m644 "$base/android/uml_desktop.c" linux/arch/um/drivers/uml_desktop.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h
 if [[ ${1:-} == --check-patches ]]; then
     exit 0

@@ -113,6 +113,8 @@ static int __init audio_init(void)
 }
 device_initcall(audio_init);
 
+static void (*input_wake)(void);
+
 static irqreturn_t input_interrupt(int irq, void *data)
 {
 	char byte;
@@ -122,10 +124,46 @@ static irqreturn_t input_interrupt(int irq, void *data)
 		n = os_read_file(input_fd, &byte, 1);
 	} while (n > 0 || n == -EINTR);
 	wake_up_interruptible(&input_wait);
+	if (READ_ONCE(input_wake))
+		input_wake();
 	return IRQ_HANDLED;
 }
 
-/* Each read returns one command. Skip stale moves, never a key or touch boundary. */
+/* The next command. Skips stale moves, never a key or touch boundary. */
+static const char *input_peek(struct uml_mailbox *box, unsigned int head, unsigned int *tail)
+{
+	const char *event = box->events[*tail % UML_EVENTS];
+
+	while (*tail + 1 != head && !strncmp(event, "move ", 5) &&
+	       !strncmp(box->events[(*tail + 1) % UML_EVENTS], "move ", 5))
+		event = box->events[++*tail % UML_EVENTS];
+	return event;
+}
+
+bool uml_input_next(char *event)
+{
+	struct uml_mailbox *box = (void *)shared;
+	unsigned int head, tail;
+
+	guard(mutex)(&consumer);
+	tail = READ_ONCE(box->tail);
+	head = smp_load_acquire(&box->head);
+	if (head == tail)
+		return false;
+	strscpy(event, input_peek(box, head, &tail), UML_EVENT_SIZE);
+	smp_store_release(&box->tail, tail + 1);
+	return true;
+}
+
+void uml_input_attach(void (*wake)(void))
+{
+	if (input_fd < 0 || !shared)
+		return;
+	WRITE_ONCE(input_wake, wake);
+	wake();
+}
+
+/* Each read returns one command. */
 static ssize_t input_read(struct file *file, char __user *buf,
 			  size_t count, loff_t *pos)
 {
@@ -145,10 +183,7 @@ static ssize_t input_read(struct file *file, char __user *buf,
 	if (err)
 		return err;
 	head = smp_load_acquire(&box->head);
-	event = box->events[tail % UML_EVENTS];
-	while (tail + 1 != head && !strncmp(event, "move ", 5) &&
-	       !strncmp(box->events[(tail + 1) % UML_EVENTS], "move ", 5))
-		event = box->events[++tail % UML_EVENTS];
+	event = input_peek(box, head, &tail);
 	len = strnlen(event, UML_EVENT_SIZE);
 	if (count < len)
 		return -EMSGSIZE;
@@ -193,6 +228,41 @@ static ssize_t display_read(struct file *file, char __user *buf,
 	return put_user(requested, buf) ? -EFAULT : 1;
 }
 
+static u8 *back_frame(void)
+{
+	return shared + HEADER_SIZE + back * FRAME_SIZE;
+}
+
+/* Shows the back frame, reclaiming only one the host isn't reading. */
+static int publish(void)
+{
+	struct uml_mailbox *box = (void *)shared;
+	unsigned int old = xchg(&box->middle, back | UML_DIRTY);
+	u64 one = 1;
+	int n;
+
+	back = old & ~UML_DIRTY;
+	if (WARN_ON_ONCE(back >= 3))
+		back = UML_BACK;
+	if (!(old & UML_DIRTY)) {
+		do {
+			n = os_write_file(ready_fd, &one, sizeof(one));
+		} while (n == -EINTR);
+		if (n != sizeof(one) && n != -EAGAIN)
+			return -EIO;
+	}
+	return 0;
+}
+
+int uml_display_publish(void (*draw)(void *frame, void *data), void *data)
+{
+	if (!shared || ready_fd < 0)
+		return -ENODEV;
+	guard(mutex)(&producer);
+	draw(back_frame(), data);
+	return publish();
+}
+
 static ssize_t display_write(struct file *file, const char __user *buf,
 			     size_t count, loff_t *pos)
 {
@@ -200,26 +270,12 @@ static ssize_t display_write(struct file *file, const char __user *buf,
 		return -EINVAL;
 	guard(mutex)(&producer);
 	if (ready_fd >= 0) {
-		struct uml_mailbox *box = (void *)shared;
-		unsigned int old;
-		u64 one = 1;
-		int n;
+		int err;
 
-		if (copy_from_user(shared + HEADER_SIZE + back * FRAME_SIZE, buf, FRAME_SIZE))
+		if (copy_from_user(back_frame(), buf, FRAME_SIZE))
 			return -EFAULT;
-		/* Publish the latest frame, reclaiming only a slot the host isn't reading. */
-		old = xchg(&box->middle, back | UML_DIRTY);
-		back = old & ~UML_DIRTY;
-		if (WARN_ON_ONCE(back >= 3))
-			back = UML_BACK;
-		if (!(old & UML_DIRTY)) {
-			do {
-				n = os_write_file(ready_fd, &one, sizeof(one));
-			} while (n == -EINTR);
-			if (n != sizeof(one) && n != -EAGAIN)
-				return -EIO;
-		}
-		return FRAME_SIZE;
+		err = publish();
+		return err ? err : FRAME_SIZE;
 	}
 	if (smp_load_acquire(shared) != REQUESTED)
 		return -EAGAIN;

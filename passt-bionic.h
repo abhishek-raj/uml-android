@@ -46,3 +46,18 @@ static inline int vring_need_event(uint16_t event, uint16_t new_idx, uint16_t ol
 {
 	return (uint16_t)(new_idx - event - 1) < (uint16_t)(new_idx - old);
 }
+
+#include <fcntl.h>
+#include <unistd.h>
+/*
+ * Bionic records the owner of every descriptor. It allocates the table for
+ * those from 128 up when one is first closed, which passt's seccomp filter
+ * punishes with death. Do that here, before the filter exists.
+ */
+__attribute__((constructor)) static void allocate_fd_table(void)
+{
+	int fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 128);
+
+	if (fd >= 0)
+		close(fd);
+}

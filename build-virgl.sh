@@ -15,8 +15,6 @@ fetch() {
     fi
 }
 if [[ $(cat "$out/.stamp" 2>/dev/null) != "$stamp" ]]; then
-    fetch virglrenderer.tar.gz 065bc56e89e6f631f96101cd62eba0748e48eb888b434edc86e89d05395e76f3 \
-        https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/1.3.0/virglrenderer-1.3.0.tar.gz
     fetch libepoxy.tar.gz a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15 \
         https://github.com/anholt/libepoxy/archive/refs/tags/1.5.10.tar.gz
     if [[ ! -x $out/tools/bin/meson ]]; then
@@ -24,8 +22,12 @@ if [[ $(cat "$out/.stamp" 2>/dev/null) != "$stamp" ]]; then
         "$out/tools/bin/pip" install -q meson==1.13.1 PyYAML==6.0.5
     fi
     rm -rf "$out/src"
+    # Version 1.3.0 by commit, because GitLab's archives do not keep their checksum.
+    git init -q "$out/src"
+    git -C "$out/src" fetch -q --depth 1 https://gitlab.freedesktop.org/virgl/virglrenderer.git \
+        ca50e008863837e094747a69974dde3ae148aeaa
+    git -C "$out/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
     mkdir -p "$out/src/subprojects/libepoxy"
-    tar -xzf "$out/virglrenderer.tar.gz" --strip-components=1 -C "$out/src"
     tar -xzf "$out/libepoxy.tar.gz" --strip-components=1 -C "$out/src/subprojects/libepoxy"
     patch --batch --forward -d "$out/src" -p1 < android/virgl.patch
     cat > "$out/android.cross" <<EOF

@@ -147,7 +147,7 @@ public final class MainActivity extends Activity {
     }
 
     private void start(Image image) {
-        if (!ProcessLimit.active(this)) {
+        if (!ProcessLimit.shouldAsk(this)) {
             GuestService.start(this, image);
             return;
         }
@@ -156,7 +156,10 @@ public final class MainActivity extends Activity {
                 .setMessage("Your phone allows 32 background processes for all apps together. Android "
                         + "needs more, so parts of it can be stopped at any time, and you could lose "
                         + "unsaved work.\n\n" + ProcessLimit.fix())
-                .setNegativeButton("Start anyway", (d, which) -> GuestService.start(this, image))
+                .setNegativeButton("Start anyway", (d, which) -> {
+                    ProcessLimit.asked(this);
+                    GuestService.start(this, image);
+                })
                 .setNeutralButton("Copy command", (d, which) -> getSystemService(ClipboardManager.class)
                         .setPrimaryClip(ClipData.newPlainText("adb", ProcessLimit.command())));
         if (ProcessLimit.detectable())

@@ -193,8 +193,7 @@ one Android guest at a time: each can use 1 GiB of RAM or more.
 
 Android 12 and newer allow 32 child processes across all apps and kill the oldest
 ones beyond that. A guest uses 50 to 75, and its network helper is the oldest. The app
-asks before starting while that limit is on (on Android 12.0, until you confirm that
-you ran the command). To turn it off:
+mentions this once before starting. Not every phone enforces the limit. To turn it off:
 
 - **Android 14 and newer:** turn on **Disable child process restrictions** in
   Developer options. Turning Developer options off undoes that.
@@ -517,6 +516,9 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,
   agree with system calls while other processes read them, and stay correct
   after setting the time and after idling.
+- `uml_desktop` on the kernel command line shows the app's screen and touches as an
+  ordinary DRM monitor and touchscreen. Alpine Linux with Phosh and Firefox ran on
+  them unmodified. The app does not offer this yet.
 - `bash probe.sh --nested`: runs a second UML inside the first and repeats the
   Binder check in it. Further options go to the inner one, such as `--bench`.
   A system call in the inner guest took about 0.4 ms, a thousand times longer than

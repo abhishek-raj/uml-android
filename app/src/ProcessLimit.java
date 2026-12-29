@@ -12,7 +12,7 @@ import android.provider.Settings;
 final class ProcessLimit {
     private static final String FLAG = "settings_enable_monitor_phantom_procs";
 
-    private static final String CONFIRMED = "limit_removed";
+    private static final String CONFIRMED = "limit_removed", ASKED = "asked";
 
     private ProcessLimit() {}
 
@@ -23,6 +23,15 @@ final class ProcessLimit {
 
     static void confirmRemoved(Context context) {
         preferences(context).edit().putBoolean(CONFIRMED, true).apply();
+    }
+
+    /** Asks once. Not every phone enforces the limit. */
+    static boolean shouldAsk(Context context) {
+        return active(context) && !preferences(context).getBoolean(ASKED, false);
+    }
+
+    static void asked(Context context) {
+        preferences(context).edit().putBoolean(ASKED, true).apply();
     }
 
     private static SharedPreferences preferences(Context context) {
