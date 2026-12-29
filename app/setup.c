@@ -21,6 +21,7 @@
 static const struct { const char *from, *to; mode_t mode; } overlay[] = {
     {"/host/uml-init", "/root/uml-init", 0755},
     {"/host/uml-display.sh", "/root/system/bin/uml-display.sh", 0644},
+    {"/host/uml-install.sh", "/root/system/bin/uml-install.sh", 0644},
     {"/host/uml-boot-probe.rc", "/root/system/etc/init/uml-boot-probe.rc", 0644},
     {"/host/uml-bluetooth.xml", "/root/system/etc/permissions/uml-bluetooth.xml", 0644},
     {"/host/uml-display.jar", "/root/system/framework/uml-display.jar", 0644},

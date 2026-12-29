@@ -23,10 +23,11 @@ import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 public final class MainActivity extends Activity {
+    private static final int INSTALL = 1;
     private Guest guest;
     private Settings settings;
     private TextView status, warning, output;
-    private Button version, main, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
+    private Button version, main, install, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
     static String describe(Guest guest) {
@@ -75,6 +76,7 @@ public final class MainActivity extends Activity {
         warning = text(root, 14, Color.rgb(255, 200, 120));
         version = button(root, "", v -> chooseVersion());
         main = button(root, "", v -> primary());
+        install = button(root, "Install an app from this phone…", v -> chooseApp());
         stop = button(root, "Stop Android", v -> guest.stop());
         memory = button(root, "", v -> chooseMemory());
         cores = button(root, "", v -> chooseCores());
@@ -122,6 +124,8 @@ public final class MainActivity extends Activity {
         main.setText(!stopped ? "Open " + name + " screen"
                 : image.installed() ? "Start " + name : "Set up " + name + "…");
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
+        install.setVisibility(state == Guest.State.RUNNING ? View.VISIBLE : View.GONE);
+        install.setEnabled(!guest.installing());
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setEnabled(state != Guest.State.STOPPING);
         memory.setText("Memory: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
@@ -198,6 +202,22 @@ public final class MainActivity extends Activity {
                             (d, which) -> start(image))
                     .show();
         }
+    }
+
+    private void chooseApp() {
+        // Bundles such as .apkm and .xapk have no type of their own.
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(intent, INSTALL);
+        } catch (ActivityNotFoundException e) {
+            log("This phone has no file picker.");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == INSTALL && result == RESULT_OK && data != null && data.getData() != null)
+            guest.install(data.getData());
     }
 
     private void chooseVersion() {

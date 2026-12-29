@@ -3,6 +3,7 @@ package dev.rajab.umlapp;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
+import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.system.ErrnoException;
@@ -10,6 +11,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
 import android.view.Surface;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -59,6 +61,7 @@ final class Guest {
     private int signal = -1;
     private long generation;
     private boolean rendering;
+    private volatile Uml installing; // The guest that an app is being installed in.
 
     private Guest(Context context) {
         this.context = context;
@@ -275,6 +278,7 @@ final class Guest {
                 error = reason("Android", status);
         } finally {
             synchronized (this) {
+                if (installing()) notice = "";
                 uml = null;
             }
             synchronized (inputLock) {
@@ -343,7 +347,7 @@ final class Guest {
 
     private static void clear(File dir) {
         File[] files = dir.listFiles();
-        if (files != null) for (File file : files) file.delete();
+        if (files != null) for (File file : files) Installer.delete(file);
     }
 
     private List<String> dns() {
@@ -385,6 +389,47 @@ final class Guest {
                 Log.e(TAG, "Guest input failed", e);
             }
         }
+    }
+
+    boolean installing() {
+        return installing != null && installing == uml;
+    }
+
+    /** Installs an app from the phone. Progress and the result appear as a notice. */
+    synchronized void install(Uri uri) {
+        Uml guest = uml;
+        if (installing() || guest == null || state != State.RUNNING) return;
+        installing = guest;
+        File share = new File(image.dir, "share");
+        new Thread(() -> {
+            String name = Installer.name(context.getContentResolver(), uri);
+            String result;
+            report(guest, "Installing " + name + "…");
+            try {
+                String problem = Installer.install(context.getContentResolver(), uri, share,
+                        () -> uml == guest && !stopRequested);
+                result = problem == null ? "Installed " + name + "."
+                        : "Could not install " + name + ": " + problem;
+            } catch (IOException | RuntimeException e) {
+                Log.e(TAG, "Install failed", e);
+                result = "Could not install " + name + ": " + e.getMessage();
+            }
+            synchronized (this) {
+                if (installing == guest) installing = null;
+            }
+            Log.i(TAG, result);
+            String text = result;
+            context.getMainExecutor().execute(
+                    () -> Toast.makeText(context, text, Toast.LENGTH_LONG).show());
+            report(guest, result);
+        }, "uml-install").start();
+    }
+
+    /** Not for a later guest, whose own notice this would replace. */
+    private synchronized void report(Uml guest, String text) {
+        if (uml != guest) return;
+        notice = text;
+        for (Listener listener : listeners) listener.changed();
     }
 
     /** Interrupting Java alone cannot wake a native eventfd read. */

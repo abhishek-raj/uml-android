@@ -76,8 +76,9 @@ if [[ $version == 16 ]]; then
     install_guest "$base/android/verify16.rc" /system/etc/init/uml-verify16.rc
     install_guest "$base/android/verify16.sh" /system/bin/uml-verify16.sh
 fi
-if [[ ! -f .prepared || root.img -nt .prepared || "$base/android/boot-probe.rc" -nt .prepared || "$base/android/display.sh" -nt .prepared ]]; then
+if [[ ! -f .prepared || root.img -nt .prepared || "$base/android/boot-probe.rc" -nt .prepared || "$base/android/display.sh" -nt .prepared || "$base/android/install.sh" -nt .prepared ]]; then
     install_guest "$base/android/display.sh" /system/bin/uml-display.sh
+    install_guest "$base/android/install.sh" /system/bin/uml-install.sh
     install_guest "$base/android/boot-probe.rc" /system/etc/init/uml-boot-probe.rc
     touch .prepared
 fi
@@ -197,7 +198,8 @@ grep -qx 'CONFIG_PAGE_SIZE_4KB=y' "$kernel/kernel.config" || {
 overlay=$(mktemp -d "$work/boot.XXXXXXXX")
 mkdir "$overlay/share"
 cleanup() {
-    rm -f "$overlay/disk.cow" "$overlay/wake" "$overlay/share/"{frame.png,next.png,frame.jpg,frame.rgba,next.frame,raw,event,next,active,stats,stats.tmp}
+    rm -f "$overlay/disk.cow" "$overlay/wake" "$overlay/share/"{frame.png,next.png,frame.jpg,frame.rgba,next.frame,raw,event,next,active,stats,stats.tmp,result,result.part}
+    rm -rf "$overlay/share/install"
     rmdir "$overlay/share" "$overlay"
 }
 trap cleanup EXIT

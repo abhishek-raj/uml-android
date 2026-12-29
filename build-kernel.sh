@@ -28,7 +28,8 @@ if [[ ! -f .patched ]]; then
                     arch/um/include/shared/os.h arch/um/os-Linux/time.c kernel/locking/mutex.c \
                     mm/Makefile mm/shmem.c arch/arm64/um/Makefile arch/arm64/net/bpf_jit_comp.c \
                     arch/um/include/shared/skas/skas.h arch/um/include/shared/skas/stub-data.h \
-                    arch/um/kernel/skas/stub_exe.c arch/um/os-Linux/start_up.c; do
+                    arch/um/kernel/skas/stub_exe.c arch/um/os-Linux/start_up.c \
+                    arch/um/os-Linux/smp.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -89,6 +90,10 @@ fi
 if [[ ! -f .close-range-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-close-range.patch"
     touch .close-range-patched
+fi
+if [[ ! -f .pac-patched ]]; then
+    patch --batch --forward -d linux -p1 < "$base/android/uml-pac.patch"
+    touch .pac-patched
 fi
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c

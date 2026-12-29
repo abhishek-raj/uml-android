@@ -54,7 +54,7 @@ final class Image {
             return "Android " + number;
         }
     }
-    private static final String[] OVERLAY = {"uml-init", "uml-display.sh", "uml-boot-probe.rc",
+    private static final String[] OVERLAY = {"uml-init", "uml-display.sh", "uml-install.sh", "uml-boot-probe.rc",
             "uml-bluetooth.xml", "uml-display.jar", "uml-hwcomposer.so", "uml-audio.so"};
 
     final File dir, root, data;
@@ -126,6 +126,7 @@ final class Image {
     }
 
     void remove() throws IOException {
+        Installer.delete(new File(dir, "share"));
         for (File file : new File[]{root, data, version, new File(host, "layer.tar.gz"),
                 new File(host, "layer.part"), new File(dir, "root.img.part"),
                 new File(dir, "data.img.part"), new File(dir, "system.cow")})

@@ -82,6 +82,14 @@ on property:sys.boot_completed=1 && property:ro.boot.uml_viewer=1
     mkdir /mnt/uml-display 0700 root root
     mount hostfs none /mnt/uml-display nosuid nodev noexec
     start uml-display
+    start uml-install
+
+service uml-install /system/bin/sh /system/bin/uml-install.sh
+    disabled
+    oneshot
+    user root
+    group root shell
+    stdio_to_kmsg
 
 service uml-display /system/bin/sh /system/bin/uml-display.sh
     disabled

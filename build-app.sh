@@ -75,6 +75,7 @@ clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -fvisibility=hidden \
     -Wall -Wextra -Werror android/audio_uml.c -llog -o "$guest/uml-audio.so"
 cp android/display.sh "$guest/uml-display.sh"
+cp android/install.sh "$guest/uml-install.sh"
 cp android/boot-probe.rc "$guest/uml-boot-probe.rc"
 echo '<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>' \
     > "$guest/uml-bluetooth.xml"

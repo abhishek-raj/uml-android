@@ -183,6 +183,10 @@ assets. It needs the tools listed above plus
 - **Reset** erases only the selected guest's data. **Remove** also deletes
   its system. Stop the guest before changing versions.
 
+**Install an app from this phone…** appears while Android runs. It takes an APK, or an
+`.apks`, `.apkm` or `.xapk` bundle of split APKs. The extra data files in some `.xapk`
+bundles are not copied, and `.apks` files made directly by bundletool do not work. The included browser cannot download files.
+
 The app keeps its own copy of everything in private storage and does not share
 data with guests started from Termux. Uninstalling it deletes both guests. Run
 one Android guest at a time: each can use 1 GiB of RAM or more.
