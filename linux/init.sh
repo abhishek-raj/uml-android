@@ -1,0 +1,129 @@
+#!/bin/sh
+# PID 1 of the app's Alpine Linux guest. The first start installs the desktop.
+# Lines that begin with "uml-android:" on the console tell the app what happens.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
+packages="phosh phoc squeekboard firefox gnome-console doas dbus dbus-x11 eudev seatd linux-pam
+    mesa-dri-gallium mesa-gles mesa-egl adwaita-icon-theme gsettings-desktop-schemas
+    font-dejavu font-noto-devanagari font-noto-emoji tzdata"
+ready=/var/lib/uml-desktop
+
+say() { echo "uml-android: $*"; }
+halt() {
+    trap '' INT
+    # Programs first: they cannot save anything once the desktop is gone.
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+        programs=$(ps -o pid,ppid,user,comm | awk '$3 == "user" &&
+            $4 !~ /^(su|sh|phoc|phosh|squeekboard|dbus-.*|dconf-service|pulseaudio|gsettings-helper|at-spi.*|feedbackd|gvfs.*|goa-.*|xdg-.*|gnome-keyring.*|evolution.*)$/ { parent[$1] = $2 }
+            END { for (p in parent) if (!(parent[p] in parent)) print p }')
+        [ -n "$programs" ] || break
+        # shellcheck disable=SC2086
+        [ $try = 1 ] && kill -15 $programs
+        sleep 0.5
+    done
+    killall5 -15
+    sleep 0.5
+    killall5 -9
+    sync
+    # If this fails, leave the disk to the app's SysRq fallback.
+    mount -o remount,ro / && poweroff -f
+    while :; do sleep 60; done
+}
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 shm /dev/shm
+mount -t tmpfs -o mode=755 run /run
+mount -t tmpfs -o mode=1777 tmp /tmp
+say "persistent /data mounted"
+# The app asks for a shutdown with Ctrl+Alt+Del, which signals this script. If that
+# fails, it uses SysRq's sync (16) and remount-ro (32).
+echo 0 > /proc/sys/kernel/ctrl-alt-del
+echo 48 > /proc/sys/kernel/sysrq
+hostname alpine
+
+ip link set lo up
+ip link set vec0 name eth0
+ip addr add 10.0.2.15/24 dev eth0
+ip link set eth0 up
+ip route add default via 10.0.2.2
+: > /etc/resolv.conf
+for option in "$@"; do
+    case $option in
+        dns=*) echo "nameserver ${option#dns=}" >> /etc/resolv.conf ;;
+        zone=*) zone=${option#zone=} ;;
+    esac
+done
+
+if [ ! -e $ready ]; then
+    say "step Downloading the package list"
+    mkfifo /tmp/progress
+    (
+        last=
+        while IFS="/ " read -r done total _; do
+            [ "${total:-0}" -gt 0 ] 2>/dev/null || continue
+            now=$((done * 100 / total))
+            [ "$now" = "$last" ] || say "step Installing the desktop $now%"
+            last=$now
+        done < /tmp/progress
+    ) &
+    # shellcheck disable=SC2086
+    if ! { apk update --no-progress && apk add --no-cache --progress-fd 3 $packages 3> /tmp/progress; } \
+            > /tmp/install.log 2>&1; then
+        tail -n 20 /tmp/install.log
+        say "failed: Alpine could not download its desktop. Check the internet connection and start it again."
+        halt
+    fi
+    id user > /dev/null 2>&1 || adduser -D -g User user
+    for group in wheel video input audio seat; do addgroup user $group 2> /dev/null; done
+    echo user:1234 | chpasswd 2> /dev/null
+    mkdir -p /etc/doas.d
+    echo 'permit persist :wheel' > /etc/doas.d/wheel.conf
+    dbus-uuidgen --ensure
+    mkdir -p "${ready%/*}"
+    : > $ready
+    sync
+fi
+[ -n "$zone" ] && [ -e "/usr/share/zoneinfo/$zone" ] && ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime
+
+say "step Starting the desktop"
+mkdir -p /run/user/1000 /run/dbus
+chown user:user /run/user/1000
+chmod 700 /run/user/1000
+dbus-daemon --system --fork
+udevd --daemon
+udevadm trigger
+udevadm settle
+SEATD_VTBOUND=0 seatd -g video > /tmp/seatd.log 2>&1 &
+
+cat > /run/session <<'E2'
+export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd WLR_RENDERER_ALLOW_SOFTWARE=1
+export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=phosh
+export GSK_RENDERER=cairo MOZ_ENABLE_WAYLAND=1
+cd || exit
+gsettings set org.gnome.desktop.screensaver lock-enabled false
+gsettings set org.gnome.desktop.session idle-delay 0
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+gsettings set mobi.phosh.shell app-filter-mode "[]"
+exec phoc -S -C /usr/share/phosh/phoc.ini -E 'sh -c "squeekboard & exec /usr/libexec/phosh --unlocked"'
+E2
+(
+    tries=0
+    until [ -S /run/user/1000/wayland-0 ] || [ $tries = 120 ]; do sleep 1; tries=$((tries + 1)); done
+    [ $tries = 120 ] || { say "sys.boot_completed=1"; say "viewer connected"; }
+) &
+trap halt INT
+failures=0
+while [ $failures -lt 3 ]; do
+    started=$(cut -d. -f1 /proc/uptime)
+    # killall5 spares this script's own session, so the desktop needs another.
+    setsid su user -c 'dbus-run-session -- sh /run/session' > /tmp/session.log 2>&1 &
+    wait $! # Unlike a foreground command, this lets the trap run at once.
+    tail -n 20 /tmp/session.log
+    [ $(($(cut -d. -f1 /proc/uptime) - started)) -gt 60 ] && failures=0
+    failures=$((failures + 1))
+done
+say "shared display failed"
+halt

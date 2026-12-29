@@ -36,7 +36,10 @@ final class Image {
         ANDROID_12(12, "android", "layer.tar.gz", 580, 2800,
                 "d84d394d90eb819cc146e8642a7b0d7fb3840fa4f7757c2d101a27fca1473780"),
         ANDROID_16(16, "android-16", "layer-16.tar.gz", 700, 3200,
-                "efbc1c6b9440932189927a386ba3fc991f8a6b88bb8f56f1fd9b26ee8d7475b6");
+                "efbc1c6b9440932189927a386ba3fc991f8a6b88bb8f56f1fd9b26ee8d7475b6"),
+        // The archive is Alpine's base. Its first start downloads the rest.
+        ALPINE(3, "alpine", "alpine-minirootfs-3.25.1-aarch64.tar.gz", 400, 2200,
+                "ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964");
 
         final int number, downloadMb, neededMb;
         final String directory, archive, digest;
@@ -51,9 +54,12 @@ final class Image {
         }
 
         @Override public String toString() {
-            return "Android " + number;
+            return this == ALPINE ? "Alpine Linux" : "Android " + number;
         }
     }
+    private static final String ALPINE_URL =
+            "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/";
+    private static final String[] ALPINE_OVERLAY = {"uml-alpine.sh"};
     private static final String[] OVERLAY = {"uml-init", "uml-display.sh", "uml-install.sh", "uml-boot-probe.rc",
             "uml-bluetooth.xml", "uml-display.jar", "uml-hwcomposer.so", "uml-audio.so"};
 
@@ -74,6 +80,11 @@ final class Image {
         data = new File(dir, "data.img");
         host = new File(dir, "host");
         version = new File(dir, "version");
+    }
+
+    /** Alpine keeps its system and the user's files on one disk. */
+    boolean alpine() {
+        return release == Release.ALPINE;
     }
 
     boolean installed() {
@@ -102,7 +113,7 @@ final class Image {
             Files.deleteIfExists(version.toPath());
             setup(root, progress);
         }
-        if (!data.exists()) reset();
+        if (!alpine() && !data.exists()) reset();
         Files.write(version.toPath(), current().getBytes(StandardCharsets.UTF_8));
     }
 
@@ -118,8 +129,12 @@ final class Image {
         if (running != null && !installed()) running.kill();
     }
 
-    /** Replaces /data with an empty disk. */
+    /** Replaces /data with an empty disk. Alpine is set up again at the next start. */
     void reset() throws IOException {
+        if (alpine()) {
+            remove();
+            return;
+        }
         File part = new File(dir, "data.img.part");
         blank(part);
         if (!part.renameTo(data)) throw new IOException("Cannot save the data disk");
@@ -175,19 +190,20 @@ final class Image {
     }
 
     private void setup(File disk, Progress progress) throws IOException {
-        for (String name : OVERLAY) Uml.asset(context, "guest/" + name, new File(host, name));
+        for (String name : alpine() ? ALPINE_OVERLAY : OVERLAY) Uml.asset(context, "guest/" + name, new File(host, name));
         File initrd = new File(dir, "setup.cpio");
         Uml.asset(context, "setup.cpio", initrd);
-        progress.update("Installing Android", 0);
+        progress.update("Installing " + release, 0);
         String[] result = {""};
         Uml uml = new Uml(context, dir, Arrays.asList("mem=512M", "ncpus=2", "initrd=" + initrd,
-                "rdinit=/init", "ubd0=" + disk, "hostfs=" + host), Collections.emptyList());
+                "rdinit=/init", "ubd0=" + disk, "hostfs=" + host),
+                alpine() ? Collections.singletonList("alpine") : Collections.emptyList());
         installer = uml;
         if (cancelled) cancel();
         uml.read(line -> {
             if (!line.startsWith("setup: ")) return;
             result[0] = line.substring(7);
-            if (result[0].endsWith("%")) progress.update("Installing Android",
+            if (result[0].endsWith("%")) progress.update("Installing " + release,
                     Integer.parseInt(result[0].substring(0, result[0].length() - 1)));
         });
         installer = null;
@@ -207,7 +223,7 @@ final class Image {
         File part = new File(host, "layer.part");
         File supplied = supplied();
         if (supplied != null) {
-            progress.update("Importing Android", 0);
+            progress.update("Importing " + release, 0);
             Files.copy(supplied.toPath(), part.toPath(), StandardCopyOption.REPLACE_EXISTING);
         } else {
             download(part, progress);
@@ -215,7 +231,7 @@ final class Image {
         progress.update("Checking the image", 0);
         if (!sha256(part).equals(release.digest)) {
             Files.deleteIfExists(part.toPath());
-            throw new IOException("The Android image is damaged. Try again.");
+            throw new IOException("The download of " + release + " is damaged. Try again.");
         }
         if (!part.renameTo(layer)) throw new IOException("Cannot save the Android image");
     }
@@ -228,7 +244,11 @@ final class Image {
     }
 
     private void download(File part, Progress progress) throws IOException {
-        progress.update("Downloading Android", 0);
+        progress.update("Downloading " + release, 0);
+        if (alpine()) {
+            save(open(ALPINE_URL + release.archive), part, 0, progress);
+            return;
+        }
         String token;
         HttpURLConnection auth = open("https://auth.docker.io/token?service=registry.docker.io"
                 + "&scope=repository:redroid/redroid:pull");
@@ -253,8 +273,12 @@ final class Image {
             blob = open(location);
             if (have > 0) blob.setRequestProperty("Range", "bytes=" + have + "-");
         }
+        save(blob, part, have, progress);
+    }
+
+    private void save(HttpURLConnection blob, File part, long have, Progress progress) throws IOException {
         try {
-            status = blob.getResponseCode();
+            int status = blob.getResponseCode();
             boolean resumed = status == HttpURLConnection.HTTP_PARTIAL;
             if (!resumed) have = 0;
             // 416: the file was already complete.
@@ -271,7 +295,7 @@ final class Image {
                         out.write(buffer, 0, n);
                         have += n;
                         int percent = total > 0 ? (int) (have * 100 / total) : 0;
-                        if (percent != last) progress.update("Downloading Android", last = percent);
+                        if (percent != last) progress.update("Downloading " + release, last = percent);
                     }
                 }
             }

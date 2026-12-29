@@ -23,12 +23,14 @@ final class Settings {
 
     private final Context context;
     private final SharedPreferences saved;
-    private final boolean android16;
+    private final boolean android16, alpine;
 
     Settings(Context context, Image.Release release) {
         this.context = context;
         android16 = release == Image.Release.ANDROID_16;
-        saved = context.getSharedPreferences(android16 ? "settings-16" : "settings", Context.MODE_PRIVATE);
+        alpine = release == Image.Release.ALPINE;
+        saved = context.getSharedPreferences(android16 ? "settings-16" : alpine ? "settings-alpine"
+                : "settings", Context.MODE_PRIVATE);
     }
 
     private ActivityManager.MemoryInfo phone() {
@@ -52,7 +54,7 @@ final class Settings {
     }
 
     int memory() {
-        return saved.getInt("memory_mb", android16 ? 1536 : 0);
+        return saved.getInt("memory_mb", android16 || alpine ? 1536 : 0);
     }
 
     void setMemory(int mb) {
@@ -76,6 +78,7 @@ final class Settings {
     }
 
     Graphics graphics() {
+        if (alpine) return Graphics.FAST;
         if (saved.getBoolean("gpu_graphics", false)) return Graphics.GPU;
         return !android16 && saved.getBoolean("compatible_graphics", false)
                 ? Graphics.COMPATIBLE : Graphics.FAST;

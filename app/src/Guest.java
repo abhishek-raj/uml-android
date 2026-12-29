@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** The Android guest. One runs at a time, for as long as its service is alive. */
@@ -45,7 +46,7 @@ final class Guest {
         return instance;
     }
 
-    private final Image android12, android16;
+    private final Image android12, android16, alpine;
     private volatile Image image;
     private final Context context;
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -67,8 +68,9 @@ final class Guest {
         this.context = context;
         android12 = new Image(context, Image.Release.ANDROID_12);
         android16 = new Image(context, Image.Release.ANDROID_16);
-        image = context.getSharedPreferences("guest", Context.MODE_PRIVATE)
-                .getInt("selected", 12) == 16 ? android16 : android12;
+        alpine = new Image(context, Image.Release.ALPINE);
+        int selected = context.getSharedPreferences("guest", Context.MODE_PRIVATE).getInt("selected", 12);
+        image = selected == Image.Release.ALPINE.number ? alpine : selected == 16 ? android16 : android12;
     }
 
     Image selected() {
@@ -76,7 +78,8 @@ final class Guest {
     }
 
     Image forRelease(Image.Release release) {
-        return release == Image.Release.ANDROID_16 ? android16 : android12;
+        return release == Image.Release.ALPINE ? alpine
+                : release == Image.Release.ANDROID_16 ? android16 : android12;
     }
 
     synchronized void select(Image.Release release) {
@@ -224,14 +227,20 @@ final class Guest {
             int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
             Log.i(TAG, image.release + ": using " + memory + " MB and "
                     + settings.cores() + " cores, graphics " + graphics);
+            if (image.alpine()) {
+                init.clear();
+                for (String server : dns) init.add("dns=" + server);
+                init.add("zone=" + TimeZone.getDefault().getID());
+            }
             List<String> kernel = new ArrayList<>(Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
                     "mutex.turnstile_spin=" + (settings.sleepOnContention() ? 0 : 1),
-                    "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
-                    "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
+                    "hostfs=" + share, "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "uml_input_fd=" + input[1],
                     "uml_audio_fd=" + sound.guestEnd(),
                     "uml_display_fd=" + frameFd, "uml_ready_fd=" + signal,
                     "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"));
+            if (image.alpine()) Collections.addAll(kernel, "ubd0=" + image.root, "uml_desktop");
+            else Collections.addAll(kernel, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data);
             if (gpu != null) kernel.add("virtio_uml.device=" + gpu.socket + ":16");
             Uml guest = new Uml(context, image.dir, kernel, init,
                     input[1], frameFd, signal, network[0], sound.guestEnd());
@@ -275,7 +284,7 @@ final class Guest {
             });
             // UML also exits with 0 when the guest powers itself off during startup.
             if (error.isEmpty() && !stopRequested && (status != 0 || !booted))
-                error = reason("Android", status);
+                error = reason(image.release.toString(), status);
         } finally {
             synchronized (this) {
                 if (installing()) notice = "";
@@ -335,11 +344,16 @@ final class Guest {
         if (event.equals("sys.boot_completed=1")) booted = true;
         if (event.equals("shared display failed")) {
             // This can come after "viewer connected".
-            error = "Android could not start its display";
+            error = image.release + " could not start its display";
+            stop();
+        }
+        if (event.startsWith("failed: ")) {
+            error = event.substring(8);
             stop();
         }
         if (state != State.BOOTING) return;
-        if (event.equals("zygote running")) advance(State.BOOTING, "Starting Android");
+        if (event.startsWith("step ")) advance(State.BOOTING, event.substring(5));
+        else if (event.equals("zygote running")) advance(State.BOOTING, "Starting Android");
         else if (event.equals("sys.boot_completed=1"))
             Log.i(TAG, "Boot completed in " + (SystemClock.elapsedRealtime() - started) + " ms");
         else if (event.equals("viewer connected")) advance(State.RUNNING, "");
@@ -398,7 +412,7 @@ final class Guest {
     /** Installs an app from the phone. Progress and the result appear as a notice. */
     synchronized void install(Uri uri) {
         Uml guest = uml;
-        if (installing() || guest == null || state != State.RUNNING) return;
+        if (installing() || image.alpine() || guest == null || state != State.RUNNING) return;
         installing = guest;
         File share = new File(image.dir, "share");
         new Thread(() -> {
@@ -500,15 +514,21 @@ final class Guest {
                 if (i == 40) throw e;
                 Thread.sleep(250);
             }
+            if (uml == guest && mounted && image.alpine()) {
+                // Lets the desktop close its programs. It may still be installing instead.
+                Native.mconsole(socket, "cad");
+                for (int i = 0; i < 40 && uml == guest; i++) Thread.sleep(250);
+            }
             if (uml == guest && mounted) {
                 // ReDroid ignores Android's own power-off request. Drain writes and
                 // confirm that /data is read-only before halting.
                 Native.mconsole(socket, "sysrq s");
                 Native.mconsole(socket, "sysrq u");
+                String disk = image.alpine() ? "/dev/root / ext4 ro," : "/dev/ubdb /data ext4 ro,";
                 long deadline = SystemClock.elapsedRealtime() + 25000;
-                while (!Native.mconsole(socket, "proc 1/mounts").contains("/dev/ubdb /data ext4 ro,")) {
+                while (!Native.mconsole(socket, "proc 1/mounts").contains(disk)) {
                     if (SystemClock.elapsedRealtime() > deadline)
-                        throw new IOException("Android's data could not be saved cleanly");
+                        throw new IOException(image.release + "'s data could not be saved cleanly");
                     Thread.sleep(250);
                 }
             }

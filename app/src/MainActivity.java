@@ -34,7 +34,8 @@ public final class MainActivity extends Activity {
         String name = guest.selected().release.toString();
         switch (guest.state()) {
             case PREPARING: return name + ": " + (guest.detail().isEmpty() ? "Getting ready" : guest.detail());
-            case BOOTING: return name + " is starting";
+            case BOOTING: return guest.selected().alpine() && !guest.detail().isEmpty()
+                    ? name + ": " + guest.detail() : name + " is starting";
             case RUNNING: return name + " is running";
             case STOPPING: return name + " is saving and stopping";
             default: return name + " is stopped";
@@ -119,12 +120,12 @@ public final class MainActivity extends Activity {
                 : !guest.notice().isEmpty() ? guest.notice() : childLimit();
         warning.setText(text);
         warning.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
-        version.setText("Version: " + name);
+        version.setText("System: " + name);
         version.setVisibility(stopped ? View.VISIBLE : View.GONE);
         main.setText(!stopped ? "Open " + name + " screen"
                 : image.installed() ? "Start " + name : "Set up " + name + "…");
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
-        install.setVisibility(state == Guest.State.RUNNING ? View.VISIBLE : View.GONE);
+        install.setVisibility(state == Guest.State.RUNNING && !image.alpine() ? View.VISIBLE : View.GONE);
         install.setEnabled(!guest.installing());
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setEnabled(state != Guest.State.STOPPING);
@@ -135,6 +136,7 @@ public final class MainActivity extends Activity {
         graphics.setText("Graphics: " + settings.graphics().label);
         for (Button option : new Button[]{memory, cores, graphics})
             option.setVisibility(stopped ? View.VISIBLE : View.GONE);
+        if (image.alpine()) graphics.setVisibility(View.GONE);
         reset.setText("Reset " + name + "…");
         reset.setVisibility(stopped && image.installed() ? View.VISIBLE : View.GONE);
         check.setVisibility(stopped ? View.VISIBLE : View.GONE);
@@ -192,14 +194,19 @@ public final class MainActivity extends Activity {
             Image.Release release = image.release;
             boolean offline = image.supplied() != null;
             String source = offline ? "Imports " + release.archive + " from the app's external folder."
-                    : "Downloads ReDroid from Docker Hub (about " + release.downloadMb
+                    + (image.alpine() ? " The first start still downloads the desktop (about "
+                    + release.downloadMb + " MiB). Mobile data charges may apply." : "")
+                    : "Downloads " + (image.alpine() ? "Alpine Linux, Phosh and Firefox"
+                            : "ReDroid from Docker Hub") + " (about " + release.downloadMb
                             + " MiB). Mobile data charges may apply.";
             new AlertDialog.Builder(this)
                     .setTitle("Set up " + release)
                     .setMessage(source + " A fresh setup needs about " + release.neededMb
-                            + " MiB free. Each Android version has its own apps and files."
+                            + " MiB free. Each system has its own apps and files."
                             + (release == Image.Release.ANDROID_16
-                            ? " Android 16 is experimental. The first boot can take several minutes." : ""))
+                            ? " Android 16 is experimental. The first boot can take several minutes." : "")
+                            + (image.alpine() ? " Alpine is experimental and has no sound yet. The first start "
+                            + "takes a few minutes. The user's password is 1234." : ""))
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton(offline ? "Import" : "Download",
                             (d, which) -> start(image))
@@ -228,10 +235,10 @@ public final class MainActivity extends Activity {
         String[] names = new String[releases.length];
         for (int i = 0; i < names.length; i++) {
             Image.Release release = releases[i];
-            names[i] = release + (release == Image.Release.ANDROID_16 ? " (experimental)" : "")
+            names[i] = release + (release != Image.Release.ANDROID_12 ? " (experimental)" : "")
                     + (guest.forRelease(release).installed() ? " - installed" : " - not installed");
         }
-        choose("Android version", names, guest.selected().release.ordinal(), i -> guest.select(releases[i]));
+        choose("System", names, guest.selected().release.ordinal(), i -> guest.select(releases[i]));
     }
 
     private void choose(String title, String[] names, int selected, IntConsumer save) {
@@ -295,7 +302,9 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Reset " + image.release)
                 .setMessage("Reset deletes every app, account and file inside " + image.release + ". "
-                        + "Remove also deletes its system. The other version and your phone are not affected.")
+                        + (image.alpine() ? "It downloads everything again at the next start."
+                        : "Remove also deletes its system.")
+                        + " The other systems and your phone are not affected.")
                 .setNeutralButton("Cancel", null)
                 .setNegativeButton("Remove", (d, which) -> change(image, true))
                 .setPositiveButton("Reset", (d, which) -> change(image, false))

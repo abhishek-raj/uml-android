@@ -518,12 +518,13 @@ path containing another matching kernel and stub to test those instead.
   after setting the time and after idling.
 - `uml_desktop` on the kernel command line shows the app's screen and touches as an
   ordinary DRM monitor and touchscreen. Alpine Linux with Phosh and Firefox ran on
-  them unmodified. The app does not offer this yet.
+  them unmodified. The app offers this as Alpine Linux. `linux/init.sh` starts it.
 - `bash probe.sh --nested`: runs a second UML inside the first and repeats the
   Binder check in it. Further options go to the inner one, such as `--bench`.
   A system call in the inner guest took about 0.4 ms, a thousand times longer than
   in the outer one, so this is an experiment and not a way to run Android. Long
-  checks such as `--clock` can run out of time.
+  checks such as `--clock` can run out of time. It works on phones, which have 39-bit
+  addresses, but the inner guest hangs on a host with 48-bit ones.
 - `bash probe.sh --memory`: stamps 6,000 pages of memory and of an ext4 file,
   then checks each one through copy-on-write, odd-sized unmaps, moves and
   reloads. It also truncates a shared file while another process writes to it.

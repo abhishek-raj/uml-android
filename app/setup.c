@@ -1,7 +1,7 @@
 /*
- * PID 1 of a short-lived guest that installs an Android container layer.
+ * PID 1 of a short-lived guest that installs a container layer or root archive.
  * /dev/ubda is an empty ext4 image and /host is a directory of the app holding
- * layer.tar.gz (first install only) and the files listed in overlay[].
+ * layer.tar.gz (first install only) and the files listed in android[] or alpine[].
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -18,7 +18,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
-static const struct { const char *from, *to; mode_t mode; } overlay[] = {
+static const struct file { const char *from, *to; mode_t mode; } android[] = {
     {"/host/uml-init", "/root/uml-init", 0755},
     {"/host/uml-display.sh", "/root/system/bin/uml-display.sh", 0644},
     {"/host/uml-install.sh", "/root/system/bin/uml-install.sh", 0644},
@@ -27,6 +27,10 @@ static const struct { const char *from, *to; mode_t mode; } overlay[] = {
     {"/host/uml-display.jar", "/root/system/framework/uml-display.jar", 0644},
     {"/host/uml-hwcomposer.so", "/root/vendor/lib64/hw/hwcomposer.uml.so", 0644},
     {"/host/uml-audio.so", "/root/vendor/lib64/hw/audio.primary.uml.so", 0644},
+    {0},
+}, alpine[] = {
+    {"/host/uml-alpine.sh", "/root/uml-init", 0755},
+    {0},
 };
 
 static void finish(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
@@ -206,7 +210,8 @@ static void copy(const char *from, const char *to, mode_t mode) {
     close(in);
 }
 
-int main(void) {
+/* The argument "alpine" selects its files instead of Android's. */
+int main(int argc, char **argv) {
     if (getpid() != 1) return 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
     umask(0);
@@ -228,8 +233,8 @@ int main(void) {
         close(top);
         gzclose(in);
     }
-    for (size_t i = 0; i < sizeof(overlay) / sizeof(*overlay); ++i)
-        copy(overlay[i].from, overlay[i].to, overlay[i].mode);
+    const struct file *file = argc > 1 && !strcmp(argv[1], "alpine") ? alpine : android;
+    for (; file->from; ++file) copy(file->from, file->to, file->mode);
     /* Unmounting does not report blocks that failed to reach a full phone. */
     int disk = open("/root", O_RDONLY | O_DIRECTORY);
     if (disk < 0 || syncfs(disk) || close(disk)) finish("failed: save: %s", strerror(errno));
