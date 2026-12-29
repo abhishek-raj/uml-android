@@ -189,6 +189,30 @@ gave 15.6 and 25.9 screen updates a second while scrolling Settings. On Android 
 if the wrapper can't start, the guest mirrors the screen. `UML_DISPLAY=mirror`
 selects that too. Android 16 requires the direct driver.
 
+## How sound reaches the phone
+
+The app plays the guest's sound as media, so the phone's volume keys and
+headphones apply. `android/audio_uml.c` wraps ReDroid's own driver, which only
+pretends to play, and writes the same 44.1 kHz stereo samples to
+`/dev/uml-audio`. The kernel passes them to the app through a pipe holding 93 ms.
+Android waits while the pipe is full, so the phone's clock sets the pace. If nobody
+reads the pipe, Android keeps time by itself.
+
+Sound arrives roughly a fifth of a second late. Android is told about the delay so
+that video players can allow for it, but games will notice it. There is no
+microphone, and the guest does not pause other apps' music.
+
+The Termux viewers are silent. To check the sound there, record it as raw 44.1 kHz
+stereo 16-bit samples:
+
+```sh
+UML_SOUND=sound.pcm bash boot-android.sh --viewer
+```
+
+The recording has silence where the phone would have run out of sound. On a Galaxy
+S24 FE, test tones played on Android 12 and 16 had no gaps, even while scrolling.
+With two guests running at once, one test crackled.
+
 ## Native Android screen
 
 UML Display is a small companion APK, not a standalone VM. Termux boots the

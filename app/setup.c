@@ -25,6 +25,7 @@ static const struct { const char *from, *to; mode_t mode; } overlay[] = {
     {"/host/uml-bluetooth.xml", "/root/system/etc/permissions/uml-bluetooth.xml", 0644},
     {"/host/uml-display.jar", "/root/system/framework/uml-display.jar", 0644},
     {"/host/uml-hwcomposer.so", "/root/vendor/lib64/hw/hwcomposer.uml.so", 0644},
+    {"/host/uml-audio.so", "/root/vendor/lib64/hw/audio.primary.uml.so", 0644},
 };
 
 static void finish(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));

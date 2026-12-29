@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* UML guest endpoint for host-owned, RAM-backed RGBA frames. */
+/* UML guest endpoints for host-owned, RAM-backed RGBA frames, input and sound. */
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/miscdevice.h>
@@ -48,6 +48,70 @@ static int __init input_setup(char *arg, int *add)
 }
 __uml_setup("uml_input_fd=", input_setup,
 "uml_input_fd=<inherited input notification fd>\n\n");
+
+static int audio_fd __initdata = -1;
+static int sound_fd = -1;
+static DEFINE_MUTEX(sound);
+
+static int __init audio_setup(char *arg, int *add)
+{
+	*add = 0;
+	if (kstrtoint(arg, 10, &audio_fd) || audio_fd < 3) {
+		audio_fd = -1;
+		return -EINVAL;
+	}
+	return 0;
+}
+__uml_setup("uml_audio_fd=", audio_setup,
+"uml_audio_fd=<inherited pipe for 44.1 kHz stereo 16-bit samples>\n\n");
+
+/* Never sleeps for room: the caller retries, so that it can also give up. */
+static ssize_t audio_write(struct file *file, const char __user *buf,
+			   size_t count, loff_t *pos)
+{
+	/* A pipe takes this much whole or not at all, so samples stay aligned. */
+	static u8 samples[4096];
+	size_t len = min(count, sizeof(samples));
+	int n;
+
+	if (count % 4)
+		return -EINVAL;
+	if (!count)
+		return 0;
+	guard(mutex)(&sound);
+	if (copy_from_user(samples, buf, len))
+		return -EFAULT;
+	do {
+		n = os_write_file(sound_fd, samples, len);
+	} while (n == -EINTR);
+	return n;
+}
+
+static const struct file_operations audio_ops = {
+	.open = nonseekable_open,
+	.write = audio_write,
+};
+
+static struct miscdevice audio_dev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "uml-audio",
+	.fops = &audio_ops,
+	.mode = 0600,
+};
+
+static int __init audio_init(void)
+{
+	int err;
+
+	if (audio_fd < 0)
+		return 0;
+	err = os_set_fd_block(audio_fd, 0);
+	if (err)
+		return err;
+	sound_fd = audio_fd;
+	return misc_register(&audio_dev);
+}
+device_initcall(audio_init);
 
 static irqreturn_t input_interrupt(int irq, void *data)
 {

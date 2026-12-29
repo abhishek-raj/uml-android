@@ -3,6 +3,7 @@ package dev.rajab.umlapp;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
@@ -30,6 +31,7 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         guest = Guest.get(this);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);

@@ -180,6 +180,7 @@ final class Guest {
         mounted = booted = false;
         int frameFd = -1, passt = -1;
         Gpu gpu = null;
+        Sound sound = null;
         int[] network = null;
         int[] input = null;
         try (OutputStream log = new FileOutputStream(console())) {
@@ -191,6 +192,7 @@ final class Guest {
             }
             input = Native.pair();
             network = Native.pair();
+            sound = new Sound();
             List<String> dns = dns();
             passt = passt(network[1], dns);
             Native.close(network[1]);
@@ -210,7 +212,8 @@ final class Guest {
                     "androidboot.redroid_dpi=160", "androidboot.redroid_fps=60",
                     "androidboot.uml_viewer=1", "androidboot.uml_mirror=1",
                     "androidboot.uml_shm=" + (graphics == Settings.Graphics.COMPATIBLE ? 1 : 2),
-                    "androidboot.uml_input=1", "androidboot.uml_persistent=1", "androidboot.uml_net=1",
+                    "androidboot.uml_input=1", "androidboot.uml_audio=1",
+                    "androidboot.uml_persistent=1", "androidboot.uml_net=1",
                     "androidboot.redroid_net_ndns=" + dns.size()));
             for (int i = 0; i < dns.size(); i++)
                 init.add("androidboot.redroid_net_dns" + (i + 1) + "=" + dns.get(i));
@@ -223,11 +226,13 @@ final class Guest {
                     "hostfs=" + share, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data,
                     "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "uml_input_fd=" + input[1],
+                    "uml_audio_fd=" + sound.guestEnd(),
                     "uml_display_fd=" + frameFd, "uml_ready_fd=" + signal,
                     "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"));
             if (gpu != null) kernel.add("virtio_uml.device=" + gpu.socket + ":16");
             Uml guest = new Uml(context, image.dir, kernel, init,
-                    input[1], frameFd, signal, network[0]);
+                    input[1], frameFd, signal, network[0], sound.guestEnd());
+            sound.play();
             Native.close(input[1]);
             input[1] = -1;
             synchronized (inputLock) {
@@ -277,6 +282,7 @@ final class Guest {
                 Os.kill(passt, OsConstants.SIGTERM);
             } catch (ErrnoException ignored) {}
             if (gpu != null) gpu.stop();
+            if (sound != null) sound.stop();
             if (network != null) for (int fd : network) if (fd >= 0) Native.close(fd);
             synchronized (frameLock) {
                 if (signal >= 0) {

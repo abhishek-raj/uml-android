@@ -21,6 +21,13 @@ on early-init && property:ro.boot.redroid_gpu_mode=host
     setprop ro.hardware.vulkan pastel
     setprop debug.hwui.renderer skiagl
 
+# Send sound to the host instead of discarding it.
+on early-init && property:ro.boot.uml_audio=1
+    setprop ro.hardware.audio.primary uml
+
+on post-fs && property:ro.boot.uml_audio=1
+    chown audioserver audio /dev/uml-audio
+
 # Take finished frames from the display driver instead of drawing them again.
 on early-init && property:ro.boot.uml_shm=2
     setprop ro.hardware.hwcomposer uml

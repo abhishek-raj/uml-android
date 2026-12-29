@@ -55,7 +55,7 @@ final class Image {
         }
     }
     private static final String[] OVERLAY = {"uml-init", "uml-display.sh", "uml-boot-probe.rc",
-            "uml-bluetooth.xml", "uml-display.jar", "uml-hwcomposer.so"};
+            "uml-bluetooth.xml", "uml-display.jar", "uml-hwcomposer.so", "uml-audio.so"};
 
     final File dir, root, data;
     final Release release;

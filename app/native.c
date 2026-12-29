@@ -138,6 +138,20 @@ JAVA(void, pin)(JNIEnv *env, jclass c, jint tid, jlong mask) {
     sched_setaffinity(tid, sizeof(set), &set);
 }
 
+/* A pipe for sound: 16 KiB holds 93 ms, which bounds the delay. */
+JAVA(jintArray, soundPipe)(JNIEnv *env, jclass c) {
+    (void)c;
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC)) {
+        fail(env, "sound pipe");
+        return NULL;
+    }
+    fcntl(fds[1], F_SETPIPE_SZ, 16384);
+    jintArray out = (*env)->NewIntArray(env, 2);
+    (*env)->SetIntArrayRegion(env, out, 0, 2, fds);
+    return out;
+}
+
 JAVA(jintArray, pair)(JNIEnv *env, jclass c) {
     (void)c;
     int fds[2], size = 1 << 20;

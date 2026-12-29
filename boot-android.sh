@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n ${UML_SOUND:-} ]]; then UML_SOUND=$(realpath "$UML_SOUND"); fi
 cd "$(dirname "$0")"
 base=$PWD
 kernel=$base/build/binder
@@ -89,6 +90,16 @@ else
 fi
 chmod 644 bluetooth.xml  # system_server is not root; debugfs copies the mode.
 install_guest "$work/bluetooth.xml" /system/etc/permissions/uml-bluetooth.xml
+if [[ -n ${UML_SOUND:-} ]]; then
+    if [[ ! -f audio.so || "$base/android/audio_uml.c" -nt audio.so ]]; then
+        toolchain=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64
+        clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
+            -L"$toolchain/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -fvisibility=hidden \
+            -Wall -Wextra -Werror "$base/android/audio_uml.c" -llog -o audio.so
+        chmod 644 audio.so
+    fi
+    install_guest "$work/audio.so" /vendor/lib64/hw/audio.primary.uml.so
+fi
 if [[ $mode == --prepare ]]; then exit 0; fi
 disk=()
 init=/init
@@ -253,6 +264,7 @@ fi
 rm -rf run
 mkdir run
 ulimit -c 0
+if [[ -n ${UML_SOUND:-} ]]; then net+=("--sound=$UML_SOUND"); fi
 graphics=(androidboot.redroid_gpu_mode=guest)
 if (( gpu )); then
     graphics=(androidboot.redroid_gpu_mode=host androidboot.redroid_gpu_node=/dev/dri/renderD128)

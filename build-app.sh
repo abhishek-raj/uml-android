@@ -32,6 +32,10 @@ if ! grep -qx CONFIG_DRM_VIRTIO_GPU=y build/binder/kernel.config; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for GPU graphics." >&2
     exit 1
 fi
+if ! grep -aq 'uml_audio_fd=' build/binder/libvmlinux.so; then
+    echo "Rebuild the UML kernel with bash build-kernel.sh for sound." >&2
+    exit 1
+fi
 install -m755 build/binder/libvmlinux.so build/binder/libuml-stub.so "$lib/"
 install -m755 build/passt/passt "$lib/libpasst.so"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
@@ -67,6 +71,9 @@ clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
 clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -fvisibility=hidden \
     -Wall -Wextra -Werror android/hwcomposer_uml.c -llog -o "$guest/uml-hwcomposer.so"
+clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
+    -L"$ndk/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -fvisibility=hidden \
+    -Wall -Wextra -Werror android/audio_uml.c -llog -o "$guest/uml-audio.so"
 cp android/display.sh "$guest/uml-display.sh"
 cp android/boot-probe.rc "$guest/uml-boot-probe.rc"
 echo '<permissions><unavailable-feature name="android.hardware.bluetooth"/></permissions>' \

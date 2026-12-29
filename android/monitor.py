@@ -1,5 +1,6 @@
 """Watch the UML console and control the lifetime of a disposable guest."""
 from pathlib import Path
+import fcntl
 import os
 import signal
 import socket
@@ -110,6 +111,32 @@ def start_network(passt):
     return process, guest, dns
 
 
+def record_sound(path):
+    """Save the guest's sound as the app would play it, with silence where it arrives late.
+
+    The file is raw 44.1 kHz stereo, 16-bit."""
+    rate = 44100 * 4
+    host, guest = os.pipe()
+    fcntl.fcntl(guest, 1031, 16384)  # F_SETPIPE_SZ, the same delay as in the app
+
+    def run():
+        end = 0  # When everything received so far has been played.
+        with open(path, "wb", buffering=0) as output:
+            while data := os.read(host, 4096):
+                late = time.monotonic() - end
+                if late > 1:  # A new sound: the app fills its buffer before it starts.
+                    end = time.monotonic() + 0.1
+                elif late > 0:
+                    output.write(bytes(int(late * 44100) * 4))
+                    end = time.monotonic()
+                output.write(data)
+                end += len(data) / rate
+                time.sleep(max(0, end - 0.1 - time.monotonic()))
+
+    threading.Thread(target=run, daemon=True).start()
+    return guest
+
+
 def start_gpu(folder):
     """Run the guest's virtual GPU on the phone's real one."""
     path = Path("run/gpu.sock")
@@ -180,6 +207,11 @@ def run():
             command.insert(command.index("--"), f"ssl1=fd:{wake},null")
             inherited.append(wake)
         for option in options:
+            if option.startswith("--sound="):
+                sound = record_sound(option[8:])
+                inherited.append(sound)
+                command.insert(command.index("--"), f"uml_audio_fd={sound}")
+                command.append("androidboot.uml_audio=1")
             if option.startswith("--gpu="):
                 gpu = start_gpu(option[6:])
             if option.startswith("--passt="):

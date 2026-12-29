@@ -17,6 +17,7 @@ final class Native {
     static native int waitFor(int pid);
     static native boolean within(int tid, long mask);
     static native void pin(int tid, long mask);
+    static native int[] soundPipe() throws IOException;
     static native int[] pair() throws IOException;
     static native void close(int fd);
     static native String mconsole(String socket, String command) throws IOException;
