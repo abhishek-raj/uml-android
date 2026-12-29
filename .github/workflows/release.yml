@@ -1,0 +1,144 @@
+# Builds the kernel and app, and boots the kernel on ARM64. Pushing a tag such as
+# v0.14 also signs the app and publishes a release. Running it by hand only builds.
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag matches the app's version
+        if: github.ref_type == 'tag'
+        run: grep -q "android:versionName=\"${GITHUB_REF_NAME#v}\"" app/AndroidManifest.xml
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy bc bison clang cpio e2fsprogs flex ninja-build python3-venv zip
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            'ndk;27.2.12479018' 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
+          {
+            echo "NDK=$ANDROID_HOME/ndk/27.2.12479018"
+            echo "JAVA_HOME=$JAVA_HOME_21_X64"
+            echo "JOBS=$(nproc)"
+          } >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+      - name: Build the kernel
+        run: bash build-kernel.sh
+      - name: Build passt
+        run: bash build-passt.sh
+      - name: Build the app
+        run: bash build-app.sh
+      - name: Collect files
+        run: |
+          mkdir -p dist/uml-kernel/{licenses,source}
+          cp build/app/unsigned.apk dist/
+          cp build/app/uml-android.apk dist/test-only.apk
+          cp build/passt/passt-source.tar.gz dist/
+          cp build/binder/{libvmlinux.so,libuml-stub.so,kernel.config} dist/uml-kernel/
+          cp build/binder/licenses/* dist/uml-kernel/licenses/
+          # Kernel source files that come from neither our forks nor this repository.
+          cp build/native/android-shim/* dist/uml-kernel/source/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: dist
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+      - name: Boot the kernel and run the guest checks
+        env:
+          UML_RAM_MEMFD: 1
+        run: |
+          unzip -q unsigned.apk 'lib/*' assets/check.cpio
+          chmod +x lib/arm64-v8a/*
+          mkdir run
+          for test in jit clock bpf ashmem uffd; do
+            for cpus in 1 2; do
+              echo "::group::$test with $cpus CPUs"
+              timeout -k 5 90 lib/arm64-v8a/libvmlinux.so mem=128M "ncpus=$cpus" seccomp=on uml_dir="$PWD/run" \
+                stub_exe="$PWD/lib/arm64-v8a/libuml-stub.so" initrd=assets/check.cpio rdinit=/init \
+                con=null con0=null,fd:1 ssl=null panic=1 -- "--$test" 2>&1 | tee boot.log
+              echo '::endgroup::'
+              grep -q 'Userspace mode: SECCOMP' boot.log
+              grep -q 'probe: Binder PASS' boot.log
+              grep -qiE "probe: ($test|userfaultfd) PASS" boot.log
+            done
+          done
+
+  release:
+    needs: [build, test]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Holds the signing key, and only tags can use it. Nothing is compiled here.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: dist
+      - name: Sign the app
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+          PASSWORD: ${{ secrets.RELEASE_PASSWORD }}
+          LINEAGE: ${{ secrets.RELEASE_LINEAGE }}
+          CERTIFICATE: b086980dc9bc7d6574b5962e08545b7c001e1d3d292c72277881dea0d0382c97
+        run: |
+          export RELEASE_KEY=$RUNNER_TEMP/key PATH="$PATH:$(ls -d "$ANDROID_HOME"/build-tools/36.* | tail -n1)"
+          umask 077
+          mkdir "$RELEASE_KEY"
+          trap 'rm -rf "$RELEASE_KEY"' EXIT
+          base64 -d <<< "$KEYSTORE" > "$RELEASE_KEY/release.p12"
+          base64 -d <<< "$LINEAGE" > "$RELEASE_KEY/lineage.bin"
+          printf %s "$PASSWORD" > "$RELEASE_KEY/password"
+          mkdir -m 755 release
+          apk=release/uml-android-${GITHUB_REF_NAME#v}.apk
+          bash sign-app.sh dist/unsigned.apk "$apk" | tee sign.log
+          grep -q "$CERTIFICATE" sign.log
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          chmod 755 dist/uml-kernel/*.so
+          tar -czf "release/uml-kernel-$version.tar.gz" -C dist uml-kernel
+          cp dist/passt-source.tar.gz "release/passt-source-$version.tar.gz"
+          (cd release && sha256sum -- * > SHA256SUMS)
+          kernel=$(sed -n 's/^kernel=//p' build-kernel.sh)
+          transport=$(sed -n 's/^transport=//p' build-kernel.sh)
+          cat > notes.md <<EOF
+          **\`uml-android-$version.apk\`** is the app, for ARM64 phones with Android 10 or newer and 4 KiB memory pages. Install it over the previous version to keep your guests: uninstalling erases them. It downloads ReDroid from Docker Hub during setup.
+
+          **\`uml-kernel-$version.tar.gz\`** is only the kernel and its helper, for use from Termux.
+
+          **Source code:** the kernel is [linux-um-arm64](https://github.com/$GITHUB_REPOSITORY_OWNER/linux-um-arm64/tree/$kernel) with patches from [uml-transport](https://github.com/$GITHUB_REPOSITORY_OWNER/uml-transport/tree/$transport) and [this repository](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_REF_NAME), built by \`build-kernel.sh\` (GPL-2.0). Its files from Google's Android kernel are in the kernel archive's \`source\` folder. passt's source is attached.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "UML Android $version" --generate-notes --notes-file notes.md release/*

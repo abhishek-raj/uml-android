@@ -2,11 +2,9 @@
 # Build virglrenderer for Android, and the guest's virtual GPU that uses it.
 set -euo pipefail
 cd "$(dirname "$0")"
-export PATH="$PREFIX/bin"
+source ./toolchain.sh
 base=$PWD
 out=$base/build/virgl
-toolchain=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64
-runtime=$toolchain/lib/clang/18/lib/linux/aarch64
 mkdir -p "$out/licenses"
 stamp=$(cat build-virgl.sh android/virgl.patch | sha256sum)
 fetch() {
@@ -45,7 +43,8 @@ endian = 'little'
 EOF
     (
         # Some build scripts start with #!/usr/bin/env.
-        export PATH="$out/tools/bin:$PATH" LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
+        export PATH="$out/tools/bin:$PATH"
+        if $phone; then export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"; fi
         # One rejected drawing command must not end an app's graphics.
         meson setup "$out/src/build" "$out/src" --cross-file "$out/android.cross" \
             -Dplatforms=egl -Dbuildtype=release -Dcheck-gl-errors=false \

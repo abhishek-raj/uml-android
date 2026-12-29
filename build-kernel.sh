@@ -5,28 +5,15 @@ base=$PWD
 kernel=8897487c52233cd00cf2850008ca068892f1ae91
 transport=6583cfc35e2d0ecbed860b41c407ddb110583ab7
 
-native=false
-if [[ $(uname -m) == aarch64 && -n ${PREFIX:-} && ${1:-} != --check-patches ]]; then
-    native=true
-    export PATH="$PREFIX/bin"
-    export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
-    export NDK=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}
-    export TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
-    test -f "$TOOLCHAIN/sysroot/usr/lib/aarch64-linux-android/libc.a"
-elif [[ ${1:-} != --check-patches ]]; then
-    [[ $(uname -sm) == 'Linux x86_64' ]] || {
-        echo "Run on an x86_64 Linux build host, not the phone." >&2
-        exit 2
-    }
-    : "${NDK:?Set NDK to the absolute path of Android NDK r27c}"
-    export NDK
-fi
 mkdir -p build
-if $native; then
+if [[ ${1:-} == --check-patches ]]; then
+    work=$(mktemp -d "$base/build/kernel.XXXXXXXX")
+else
+    source ./toolchain.sh
+    export TOOLCHAIN=$toolchain
+    if $phone; then export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"; fi
     work=$base/build/native
     mkdir -p "$work"
-else
-    work=$(mktemp -d "$base/build/kernel.XXXXXXXX")
 fi
 cd "$work"
 if [[ ! -f .patched ]]; then
@@ -110,37 +97,41 @@ if [[ ${1:-} == --check-patches ]]; then
     exit 0
 fi
 export TREE="$work/linux" O="$work/out" ART="$work/artifacts"
-export EXTRA_CONFIG="$TREE/tools/um-arm64/config/docker.config $base/binder.config $base/network.config $base/gpu.config"
-if $native; then
-    mkdir -p "$O" "$ART"
-    install -m755 "$base/target-clang.sh" "$work/target-clang"
-    kbuild=(make -C "$TREE" O="$O" ARCH=um SUBARCH=arm64 LLVM=1
-        CC="$work/target-clang" HOSTCC=clang HOSTCXX=clang++
-        HOSTCFLAGS="--target=aarch64-linux-android34 -I$base/host-include"
-        -j"${JOBS:-3}")
-    if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || "$base/network.config" -nt "$O/.configured" || "$base/gpu.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" || .bpf-patched -nt "$O/.configured" ]]; then
-        "${kbuild[@]}" defconfig
-        bash "$TREE/scripts/config" --file "$O/.config" -e STATIC_LINK -e UML_NET_VECTOR \
-            -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE
-        bash "$TREE/scripts/kconfig/merge_config.sh" -m -O "$O" "$O/.config" \
-            "$TREE/tools/um-arm64/config/docker.config" "$base/binder.config" "$base/network.config" "$base/gpu.config"
-        "${kbuild[@]}" olddefconfig
-        touch "$O/.configured"
-    fi
-    # The default "linux" alias uses a hard link, which Android disallows.
-    "${kbuild[@]}" vmlinux
-    cp "$O/vmlinux" "$ART/linux-bionic"
-    cp "$O/arch/um/kernel/skas/stub_exe" "$ART/stub_exe_bionic"
-    python3 haven/tools/um-arm64/harness/patch-glibc-seccomp.py "$ART/linux-bionic"
-    patch --batch -p1 -d haven -o "$work/check-syscalls.py" \
-        < "$base/check-syscall-number.patch"
-    python3 "$work/check-syscalls.py" "$ART/linux-bionic"
+mkdir -p "$O" "$ART"
+install -m755 "$base/target-clang.sh" "$work/target-clang"
+# Programs that run during the build are for this machine, not for Android.
+if $phone; then
+    host=(HOSTCC=clang HOSTCXX=clang++
+        HOSTCFLAGS="--target=aarch64-linux-android34 -I$base/host-include")
 else
-    bash haven/tools/um-arm64/harness/build-bionic.sh
+    host=(HOSTCC=/usr/bin/clang HOSTCXX=/usr/bin/clang++)
 fi
+kbuild=(make -C "$TREE" O="$O" ARCH=um SUBARCH=arm64 LLVM=1
+    CC="$work/target-clang" "${host[@]}"
+    -j"${JOBS:-3}")
+if [[ ! -f "$O/.configured" || "$base/binder.config" -nt "$O/.configured" || "$base/network.config" -nt "$O/.configured" || "$base/gpu.config" -nt "$O/.configured" || .mmap-patched -nt "$O/.configured" || .bpf-patched -nt "$O/.configured" ]]; then
+    "${kbuild[@]}" defconfig
+    bash "$TREE/scripts/config" --file "$O/.config" -e STATIC_LINK -e UML_NET_VECTOR \
+        -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE
+    bash "$TREE/scripts/kconfig/merge_config.sh" -m -O "$O" "$O/.config" \
+        "$TREE/tools/um-arm64/config/docker.config" "$base/binder.config" "$base/network.config" "$base/gpu.config"
+    "${kbuild[@]}" olddefconfig
+    touch "$O/.configured"
+fi
+# The default "linux" alias uses a hard link, which Android disallows.
+"${kbuild[@]}" vmlinux
+cp "$O/vmlinux" "$ART/linux-bionic"
+cp "$O/arch/um/kernel/skas/stub_exe" "$ART/stub_exe_bionic"
+python3 haven/tools/um-arm64/harness/patch-glibc-seccomp.py "$ART/linux-bionic"
+patch --batch -p1 -d haven -o "$work/check-syscalls.py" \
+    < "$base/check-syscall-number.patch"
+python3 "$work/check-syscalls.py" "$ART/linux-bionic"
 while IFS= read -r setting; do
     grep -Fxq "$setting" "$O/.config" || { echo "Missing: $setting" >&2; exit 1; }
 done < <(grep -hv '^# [^C]' "$base/binder.config" "$base/network.config" "$base/gpu.config")
 install -Dm755 "$ART/linux-bionic" "$base/build/binder/libvmlinux.so"
 install -Dm755 "$ART/stub_exe_bionic" "$base/build/binder/libuml-stub.so"
 install -m644 "$O/.config" "$base/build/binder/kernel.config"
+install -Dm644 linux/COPYING "$base/build/binder/licenses/COPYING-linux"
+install -m644 linux/LICENSES/preferred/GPL-2.0 "$base/build/binder/licenses/GPL-2.0"
+install -m644 linux/LICENSES/exceptions/Linux-syscall-note "$base/build/binder/licenses/"

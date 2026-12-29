@@ -2,9 +2,9 @@
 # Package UML and its helpers as one app that does not need Termux to run.
 set -euo pipefail
 cd "$(dirname "$0")"
-export PATH="$PREFIX/bin:$PATH"
+source ./toolchain.sh
 sdk=${ANDROID_JAR:-${ANDROID_HOME:-$HOME/android-sdk}/platforms/android-36/android.jar}
-ndk=${NDK:-$HOME/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64
+ndk=$toolchain
 out=$PWD/build/app
 rm -rf "$out"/{classes,dex,apk,guest}
 mkdir -p "$out"/{classes,dex,guest,setup} "$out"/apk/{assets/guest,lib/arm64-v8a} "$out"/check/dev
@@ -45,7 +45,7 @@ bash build-virgl.sh
 install -m755 build/virgl/libvirglrenderer.so "$lib/"
 install -m755 build/virgl/gpu_device "$lib/libuml-gpu-device.so"
 mkdir -p "$out/apk/assets/licenses"
-install -m644 build/virgl/licenses/* "$out/apk/assets/licenses/"
+install -m644 build/{virgl,binder,passt}/licenses/* "$out/apk/assets/licenses/"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -fPIE -pie -O2 -Wall -Wextra -Werror \
     -Wl,-z,max-page-size=16384 -Ibuild/virgl app/gpu.c -lEGL -lGLESv3 -lnativewindow \
@@ -89,13 +89,4 @@ javac -Xlint:-options --release 11 -classpath "$sdk" -d "$out/classes" app/src/*
 d8 --min-api 29 --lib "$sdk" --output "$out/dex" "$out"/classes/dev/rajab/umlapp/*.class
 (cd "$out/dex" && zip -q ../unsigned.apk classes.dex)
 (cd "$out/apk" && zip -qr ../unsigned.apk lib)
-key=$HOME/.android/debug.keystore
-if [[ ! -f $key ]]; then
-    mkdir -p "$HOME/.android"
-    keytool -genkeypair -keystore "$key" -storepass android -keypass android \
-        -alias androiddebugkey -dname 'CN=Android Debug' -keyalg RSA -validity 10000
-fi
-apksigner sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
-    --out "$out/uml-android.apk" "$out/unsigned.apk"
-apksigner verify "$out/uml-android.apk"
-echo "$out/uml-android.apk"
+bash sign-app.sh "$out/unsigned.apk" "$out/uml-android.apk"

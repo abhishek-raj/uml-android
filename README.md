@@ -36,8 +36,9 @@ None replaces the phone's kernel.
 This repository adds the on-phone Termux build integration, Bionic host
 header fixes, Binder configuration, a correction to Haven's compatibility
 checker, a UML shared display driver, and the guest init, storage and timing
-probes. It does not contain
-the upstream source trees or distribute compiled kernels.
+probes. It does not contain the upstream source trees. Its
+[releases](https://github.com/abhishek-raj/uml-android/releases) contain compiled
+kernels and the app.
 
 The kernel and stub are GPL-2.0-only with the Linux syscall exception
 ([COPYING](https://github.com/abhishek-raj/linux-um-arm64/blob/8897487c52233cd00cf2850008ca068892f1ae91/COPYING)).
@@ -46,6 +47,33 @@ Haven's patches and the derived checker patch are subject to
 The build fetches the pinned revisions from the forks, not moving upstream
 branches. Keep the corresponding sources and license notices with any
 redistributed kernel builds.
+
+## Install a release
+
+Download `uml-android-VERSION.apk` from
+[Releases](https://github.com/abhishek-raj/uml-android/releases) on an ARM64 phone
+with Android 10 or newer and 4 KiB memory pages. Install new versions over the old
+one: uninstalling erases the guests. See [Standalone app](#standalone-app).
+
+## Make a release
+
+Set `android:versionName` and raise `android:versionCode` in
+`app/AndroidManifest.xml`, commit, then push a matching tag:
+
+```sh
+git tag v0.14
+git push origin v0.14
+```
+
+`.github/workflows/release.yml` builds everything on GitHub, boots the kernel on an
+ARM64 machine to run the guest checks, signs the app and publishes the release. Start
+the workflow by hand on GitHub to build and test without publishing; its
+`test-only.apk` has a throwaway signature and cannot update an installed app.
+
+`sign-app.sh` uses the release key in `~/.android/release`. GitHub has a copy in the
+`release` environment's secrets, which only `v*` tags can use. `lineage.bin` lets that
+key update apps signed with the debug key used before 0.14. After that, builds signed
+with a debug key cannot replace the app.
 
 ## Build on the phone
 
@@ -71,6 +99,9 @@ Set `JOBS` to change the default three build jobs. The build keeps its source
 and object cache in `build/native/` and publishes `libvmlinux.so` and
 `libuml-stub.so` in `build/binder/`. Both are executables. `bash build-kernel.sh
 --check-patches` checks the upstream patches without compiling the kernel.
+
+On an x86_64 Linux PC, the same scripts use the NDK's own compiler. Set `NDK` to NDK
+r27c, and install `clang` for the programs that run during the build.
 
 ## Persistent user data
 
