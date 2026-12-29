@@ -86,6 +86,23 @@ jobs:
               grep -qiE "probe: ($test|userfaultfd) PASS" boot.log
             done
           done
+      - name: Run the kernel inside itself
+        env:
+          UML_RAM_MEMFD: 1
+        run: |
+          mkdir -p nested/dev
+          (cd nested && cpio -idm --quiet --no-absolute-filenames init < ../assets/check.cpio)
+          cp assets/check.cpio nested/init.cpio
+          cp lib/arm64-v8a/libvmlinux.so nested/vmlinux
+          cp lib/arm64-v8a/libuml-stub.so nested/stub
+          (cd nested && printf '%s\n' dev init init.cpio vmlinux stub |
+            cpio -o -H newc --quiet --owner=0:0) > nested.cpio
+          timeout -k 5 90 lib/arm64-v8a/libvmlinux.so mem=400M ncpus=2 seccomp=on uml_dir="$PWD/run" \
+            stub_exe="$PWD/lib/arm64-v8a/libuml-stub.so" initrd=nested.cpio rdinit=/init \
+            con=null con0=null,fd:1 ssl=null panic=1 -- --nested 2>&1 | tee boot.log
+          grep -q 'probe: nested PASS' boot.log
+          test "$(grep -c 'probe: Binder PASS' boot.log)" = 2
+          ! grep -qE 'probe: .*(FAIL|failed)' boot.log || exit 1
 
   release:
     needs: [build, test]

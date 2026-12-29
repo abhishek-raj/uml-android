@@ -517,6 +517,11 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,
   agree with system calls while other processes read them, and stay correct
   after setting the time and after idling.
+- `bash probe.sh --nested`: runs a second UML inside the first and repeats the
+  Binder check in it. Further options go to the inner one, such as `--bench`.
+  A system call in the inner guest took about 0.4 ms, a thousand times longer than
+  in the outer one, so this is an experiment and not a way to run Android. Long
+  checks such as `--clock` can run out of time.
 - `bash probe.sh --memory`: stamps 6,000 pages of memory and of an ext4 file,
   then checks each one through copy-on-write, odd-sized unmaps, moves and
   reloads. It also truncates a shared file while another process writes to it.

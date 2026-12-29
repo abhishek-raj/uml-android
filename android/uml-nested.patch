@@ -1,0 +1,88 @@
+--- a/arch/arm64/um/asm/processor.h
++++ b/arch/arm64/um/asm/processor.h
+@@ -40,7 +40,11 @@
+ #define current_bp()						\
+ 	({ unsigned long bp; __asm__("mov %0, x29" : "=r" (bp)); bp; })
+ 
+-#define KSTK_EIP(tsk) KSTK_REG(tsk, HOST_PC)
++/*
++ * The kernel wants the user's PC here, above all for seccomp filters that test
++ * the caller's address. switch_buf holds where the task sleeps in the kernel.
++ */
++#define KSTK_EIP(tsk) PT_REGS_IP(task_pt_regs(tsk))
+ #define KSTK_ESP(tsk) KSTK_REG(tsk, HOST_SP)
+ #define KSTK_EBP(tsk) KSTK_REG(tsk, HOST_X29)
+ 
+--- a/arch/arm64/um/signal.c
++++ b/arch/arm64/um/signal.c
+@@ -16,7 +16,8 @@
+  *	pc = handler
+  *
+  * uc.uc_mcontext.__reserved[] carries a chain of _aarch64_ctx records. UML
+- * writes an fpsimd_context followed by a null terminator. It deliberately does
++ * writes an fpsimd_context, an esr_context for a fault, and a null terminator.
++ * It deliberately does
+  * *not* write an sve_context: UML does not virtualise SVE for the guest, and
+  * emitting a record whose vector length came from the host would tell guest
+  * userspace it may use vectors the guest kernel never saves.
+@@ -192,10 +192,11 @@
+ }
+ 
+ static int copy_sc_to_user(struct sigcontext __user *to, struct pt_regs *regs,
+-			   unsigned long fault_address)
++			   unsigned long fault_address, unsigned long esr)
+ {
+ 	struct sigcontext sc;
+ 	struct fpsimd_context *fpsimd;
++	struct esr_context *record;
+ 	struct _aarch64_ctx *term;
+ 	int i;
+ 
+@@ -208,7 +209,7 @@
+ 	sc.pc = regs->regs.gp[HOST_PC];
+ 	sc.pstate = regs->regs.gp[HOST_PSTATE];
+ 
+-	BUILD_BUG_ON(sizeof(struct fpsimd_context) +
++	BUILD_BUG_ON(sizeof(struct fpsimd_context) + sizeof(struct esr_context) +
+ 		     sizeof(struct _aarch64_ctx) > sizeof(sc.__reserved));
+ 
+ 	fpsimd = (struct fpsimd_context *)&sc.__reserved[0];
+@@ -218,6 +219,13 @@
+ 
+ 	/* Null terminator, so a parser knows where the chain ends. */
+ 	term = (struct _aarch64_ctx *)&sc.__reserved[sizeof(*fpsimd)];
++	if (esr) {
++		record = (struct esr_context *)term;
++		record->head.magic = ESR_MAGIC;
++		record->head.size = sizeof(*record);
++		record->esr = esr;
++		term = (struct _aarch64_ctx *)(record + 1);
++	}
+ 	term->magic = 0;
+ 	term->size = 0;
+ 
+@@ -229,8 +237,14 @@
+ {
+ 	struct rt_sigframe __user *frame;
+ 	struct frame_record __user *rec;
+-	unsigned long sp;
++	unsigned long sp, esr = 0;
+ 	int err = 0;
++
++	/* Only a page fault has a syndrome. Other signals must not get an old one. */
++	if ((ksig->sig == SIGSEGV && ksig->info.si_code > 0 &&
++	     ksig->info.si_code != SI_KERNEL) ||
++	    (ksig->sig == SIGBUS && ksig->info.si_code == BUS_ADRERR))
++		esr = current->thread.arch.faultinfo.esr;
+ 
+ 	/* AAPCS64 requires a 16-byte aligned stack pointer at all times. */
+ 	sp = round_down(stack_top, 16);
+@@ -250,7 +262,7 @@
+ 	err |= __put_user(NULL, &frame->uc.uc_link);
+ 	err |= __save_altstack(&frame->uc.uc_stack, PT_REGS_SP(regs));
+ 	err |= copy_sc_to_user(&frame->uc.uc_mcontext, regs,
+-			       current->thread.arch.faultinfo.addr);
++			       current->thread.arch.faultinfo.addr, esr);
+ 	err |= copy_to_user(&frame->uc.uc_sigmask, mask, sizeof(*mask));
+ 
+ 	err |= __put_user(regs->regs.gp[HOST_X29], &rec->fp);

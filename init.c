@@ -497,6 +497,25 @@ static int probe_gpu(void) {
     return pid < 0 || waitpid(pid, &status, 0) != pid || status;
 }
 
+/* Boots this kernel again as a program, passing any further options to its probe. */
+static int probe_nested(char **options) {
+    static char *args[17] = {"/vmlinux", "mem=128M", "uml_dir=/dev/shm", "ncpus=2", "seccomp=on",
+                             "stub_exe=/stub", "initrd=/init.cpio", "rdinit=/init", "con=null",
+                             "con0=null,fd:1", "ssl=null", "panic=1", "--"};
+    for (int i = 0; options[i] && i < 3; ++i) args[13 + i] = options[i];
+    mkdir("/proc", 0555);
+    mkdir("/dev/shm", 0700);
+    if (mount("proc", "/proc", "proc", 0, NULL) || mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL))
+        return 1;
+    pid_t pid = fork();
+    if (!pid) {
+        execv(args[0], args);
+        _exit(127);
+    }
+    int status;
+    return pid < 0 || waitpid(pid, &status, 0) != pid || status;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
@@ -520,6 +539,8 @@ int main(int argc, char **argv) {
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--uffd"))
             printf("probe: userfaultfd %s\n", probe_uffd() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--nested"))
+            printf("probe: nested %s\n", probe_nested(argv + 2) ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--gpu"))
             printf("probe: gpu %s\n", probe_gpu() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--ashmem"))

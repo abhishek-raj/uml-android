@@ -31,6 +31,8 @@ clang --target=aarch64-linux-android30 --sysroot="$toolchain/sysroot" \
 (cd root && printf 'dev\ninit\n' | cpio -o -H newc --owner=0:0) > init.cpio
 disk=()
 args=()
+initrd=$work/init.cpio
+memory=128M
 launcher=()
 if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
     args=(-- "$1")
@@ -47,6 +49,20 @@ if [[ ${1:-} == --gpu ]]; then
     for _ in {1..100}; do [[ -S $socket ]] && break; sleep .05; done
     disk=("virtio_uml.device=$socket:16")
     args=(-- --gpu)
+fi
+if [[ ${1:-} == --nested ]]; then
+    args=(-- "$@")
+    memory=400M
+    initrd=$(mktemp -d "$work/nested.XXXXXXXX")
+    nested=$initrd
+    trap 'rm -rf "$nested"' EXIT
+    mkdir "$initrd/dev"
+    cp root/init init.cpio "$initrd/"
+    cp "$UML_DIR/libvmlinux.so" "$initrd/vmlinux"
+    cp "$UML_DIR/libuml-stub.so" "$initrd/stub"
+    (cd "$initrd" && printf '%s\n' dev init init.cpio vmlinux stub |
+        cpio -o -H newc --owner=0:0) > "$initrd/all.cpio"
+    initrd+=/all.cpio
 fi
 case ${1:-} in
     --jit|--clock|--ashmem|--bpf|--uffd) args=(-- "$1") ;;
@@ -65,10 +81,10 @@ if [[ ${1:-} == --disk || ${1:-} == --memory ]]; then
     mkfs.ext4 -q -F "$image"
     disk=("ubd0=$image")
 fi
-"${launcher[@]}" timeout -k 3 45 "$UML_DIR/libvmlinux.so" mem=128M "uml_dir=$work/run" \
+"${launcher[@]}" timeout -k 3 45 "$UML_DIR/libvmlinux.so" "mem=$memory" "uml_dir=$work/run" \
     "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=${UML_SPIN_US:-100}" "ncpus=${UML_CPUS:-1}" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
-    "initrd=$work/init.cpio" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
+    "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
 grep -q 'probe: Binder PASS' boot.log
 if [[ ${1:-} == --shm ]]; then
@@ -87,4 +103,10 @@ if [[ ${1:-} == --gpu ]]; then
     # Without a connection the helper never exits, so look at the guest first.
     grep -q 'probe: gpu PASS' boot.log || { cat gpu.log; exit 1; }
     wait "$helper" || { cat gpu.log; exit 1; }
+fi
+if [[ ${1:-} == --nested ]]; then
+    # Both guests report here, and the inner one exits with 0 even if a check fails.
+    grep -q 'probe: nested PASS' boot.log
+    [[ $(grep -c 'probe: Binder PASS' boot.log) == 2 ]]
+    ! grep -qE 'probe: .*(FAIL|failed)' boot.log || exit 1
 fi
