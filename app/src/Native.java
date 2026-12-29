@@ -15,6 +15,7 @@ final class Native {
     static native int spawn(String[] argv, String[] env, String dir, int output, int[] keep)
             throws IOException;
     static native int waitFor(int pid);
+    static native String property(String name);
     static native boolean within(int tid, long mask);
     static native void pin(int tid, long mask);
     static native int[] soundPipe() throws IOException;

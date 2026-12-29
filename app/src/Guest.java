@@ -245,19 +245,22 @@ final class Guest {
             int helper = passt;
             Thread watch = new Thread(() -> {
                 // The guest's network driver spins on a closed socket, so don't run on without passt.
-                Native.waitFor(helper);
+                int code = Native.waitFor(helper);
+                Log.i(TAG, "Network helper exited with status " + code);
                 if (uml == guest && !stopRequested) {
-                    error = "The network helper stopped";
+                    error = reason("The network helper", code);
                     stop();
                 }
             }, "uml-network");
             watch.setDaemon(true);
             watch.start();
+            Gpu helperGpu = gpu;
             if (gpu != null) gpu.onExit(() -> {
                 // It also exits just before a guest that has stopped by itself.
                 SystemClock.sleep(1000);
                 if (uml == guest && !stopRequested) {
-                    error = "The GPU helper stopped. If this happens again, choose Graphics: Fast.";
+                    error = reason("The GPU helper", helperGpu.status())
+                            + (killed(helperGpu.status()) ? "" : " If this happens again, choose Graphics: Fast.");
                     stop();
                 }
             });
@@ -269,7 +272,7 @@ final class Guest {
             });
             // UML also exits with 0 when the guest powers itself off during startup.
             if (error.isEmpty() && !stopRequested && (status != 0 || !booted))
-                error = "Android stopped unexpectedly (status " + status + ")";
+                error = reason("Android", status);
         } finally {
             synchronized (this) {
                 uml = null;
@@ -298,6 +301,21 @@ final class Guest {
             Files.deleteIfExists(cow.toPath());
             clear(share);
         }
+    }
+
+    private static boolean killed(int status) {
+        return status == 128 + OsConstants.SIGKILL;
+    }
+
+    private String reason(String what, int status) {
+        if (!killed(status)) return what + " stopped unexpectedly (status " + status + ").";
+        if (ProcessLimit.active(context))
+            return what + " was stopped by your phone, probably because it limits background "
+                    + "processes. " + ProcessLimit.fix();
+        return what + " was stopped by your phone, probably to free memory"
+                + (ProcessLimit.detectable() ? "" : " or because it limits background processes")
+                + ". Close other apps, "
+                + "or choose less memory for Android.";
     }
 
     private void watch(String line, long started) {

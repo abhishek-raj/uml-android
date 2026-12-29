@@ -187,9 +187,19 @@ The app keeps its own copy of everything in private storage and does not share
 data with guests started from Termux. Uninstalling it deletes both guests. Run
 one Android guest at a time: each can use 1 GiB of RAM or more.
 
-Android normally kills apps' child processes beyond 32 in total, and this guest
-uses about 75. Turn on **Disable child process restrictions** in Developer
-options. Turning Developer options off undoes that.
+Android 12 and newer allow 32 child processes across all apps and kill the oldest
+ones beyond that. A guest uses 50 to 75, and its network helper is the oldest. The app
+asks before starting while that limit is on (on Android 12.0, until you confirm that
+you ran the command). To turn it off:
+
+- **Android 14 and newer:** turn on **Disable child process restrictions** in
+  Developer options. Turning Developer options off undoes that.
+- **Android 12L and 13:** in Developer options, open **Feature flags** and turn off
+  `settings_enable_monitor_phantom_procs`, if the phone shows it. Otherwise use adb,
+  which also works on newer versions:
+  `adb shell settings put global settings_enable_monitor_phantom_procs false`
+- **Android 12.0:** `adb shell "device_config set_sync_disabled_for_tests persistent;
+  device_config put activity_manager max_phantom_processes 2147483647"`
 
 For tests, adb can control the last selected version without the screen. The first start also runs
 setup, including the download, without asking:

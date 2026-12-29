@@ -18,12 +18,13 @@ final class Gpu {
     private final int pid;
     private final CountDownLatch exited = new CountDownLatch(1);
     private boolean running = true;
+    private volatile int status;
 
     private Gpu(int pid, File socket) {
         this.pid = pid;
         this.socket = socket;
         Thread watch = new Thread(() -> {
-            int status = Native.waitFor(pid);
+            status = Native.waitFor(pid);
             synchronized (this) {
                 running = false;
             }
@@ -58,6 +59,10 @@ final class Gpu {
         }
         gpu.stop();
         return null;
+    }
+
+    int status() {
+        return status;
     }
 
     void onExit(Runnable action) {

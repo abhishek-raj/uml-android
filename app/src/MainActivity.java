@@ -3,6 +3,9 @@ package dev.rajab.umlapp;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -134,17 +137,41 @@ public final class MainActivity extends Activity {
         checkGraphics.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
 
-    /** Android normally allows 32 child processes across all apps. The guest needs about 80. */
     private String childLimit() {
-        if (Build.VERSION.SDK_INT < 31) return "";
+        return ProcessLimit.active(this) ? "Your phone limits background processes and may "
+                + "stop Android while it runs. " + ProcessLimit.fix() : "";
+    }
+
+    private void start(Image image) {
+        if (!ProcessLimit.active(this)) {
+            GuestService.start(this, image);
+            return;
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("Your phone may stop Android")
+                .setMessage("Your phone allows 32 background processes for all apps together. Android "
+                        + "needs more, so parts of it can be stopped at any time, and you could lose "
+                        + "unsaved work.\n\n" + ProcessLimit.fix())
+                .setNegativeButton("Start anyway", (d, which) -> GuestService.start(this, image))
+                .setNeutralButton("Copy command", (d, which) -> getSystemService(ClipboardManager.class)
+                        .setPrimaryClip(ClipData.newPlainText("adb", ProcessLimit.command())));
+        if (ProcessLimit.detectable())
+            dialog.setPositiveButton("Developer options", (d, which) -> developerOptions());
+        else
+            dialog.setPositiveButton("I ran the command", (d, which) -> {
+                ProcessLimit.confirmRemoved(this);
+                GuestService.start(this, image);
+            });
+        dialog.show();
+    }
+
+    private void developerOptions() {
         try {
-            String monitor = android.provider.Settings.Global.getString(getContentResolver(),
-                    "settings_enable_monitor_phantom_procs");
-            if ("false".equals(monitor)) return "";
-            return "Android may kill the guest while it runs. Turn on \"Disable child process "
-                    + "restrictions\" in Developer options first.";
-        } catch (SecurityException e) {
-            return "";
+            startActivity(new Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            log("In the phone's Settings, open About phone > Software information and tap "
+                    + "Build number seven times to turn on Developer options.");
         }
     }
 
@@ -153,7 +180,7 @@ public final class MainActivity extends Activity {
         if (guest.state() != Guest.State.STOPPED) {
             startActivity(new Intent(this, ScreenActivity.class));
         } else if (image.installed()) {
-            GuestService.start(this, image);
+            start(image);
         } else {
             Image.Release release = image.release;
             boolean offline = image.supplied() != null;
@@ -168,7 +195,7 @@ public final class MainActivity extends Activity {
                             ? " Android 16 is experimental. The first boot can take several minutes." : ""))
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton(offline ? "Import" : "Download",
-                            (d, which) -> GuestService.start(this, image))
+                            (d, which) -> start(image))
                     .show();
         }
     }

@@ -15,6 +15,7 @@
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/system_properties.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -108,6 +109,16 @@ JAVA(jint, spawn)(JNIEnv *env, jclass c, jobjectArray jargv, jobjectArray jenv,
         fail(env, "Cannot start process");
     }
     return pid;
+}
+
+/* Empty if the property is not set or not readable. */
+JAVA(jstring, property)(JNIEnv *env, jclass c, jstring name) {
+    (void)c;
+    char value[PROP_VALUE_MAX] = "";
+    const char *n = (*env)->GetStringUTFChars(env, name, NULL);
+    __system_property_get(n, value);
+    (*env)->ReleaseStringUTFChars(env, name, n);
+    return (*env)->NewStringUTF(env, value);
 }
 
 /* Exit status, or 128 + signal. */
