@@ -2,7 +2,7 @@
 # PID 1 of the app's Alpine Linux guest. The first start installs the desktop.
 # Lines that begin with "uml-android:" on the console tell the app what happens.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
-packages="phosh phoc squeekboard firefox gnome-console doas dbus dbus-x11 eudev seatd linux-pam
+packages="phosh phoc squeekboard firefox mobile-config-firefox gnome-console doas dbus dbus-x11 eudev seatd linux-pam
     mesa-dri-gallium mesa-gles mesa-egl adwaita-icon-theme gsettings-desktop-schemas
     font-dejavu font-noto-devanagari font-noto-emoji tzdata
     pulseaudio pulseaudio-alsa pulseaudio-utils alsa-utils"
@@ -132,7 +132,9 @@ gsettings set org.gnome.desktop.screensaver lock-enabled false
 gsettings set org.gnome.desktop.session idle-delay 0
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
 gsettings set mobi.phosh.shell app-filter-mode "[]"
-exec phoc -S -C /run/phoc.ini -E 'sh -c "squeekboard & exec /usr/libexec/phosh --unlocked"'
+# D-Bus starts most apps, and it was running before there was a screen to tell them about.
+exec phoc -S -C /run/phoc.ini -E 'sh -c "dbus-update-activation-environment --all
+    squeekboard & exec /usr/libexec/phosh --unlocked"'
 E2
 (
     tries=0

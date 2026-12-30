@@ -282,6 +282,33 @@ static uint32_t show(void) {
     return VIRTIO_GPU_RESP_OK_NODATA;
 }
 
+/* Describes a monitor with a single size. Without this, Linux offers many that cannot be shown. */
+static void describe(struct virtio_gpu_resp_edid *reply) {
+    _Static_assert(UML_WIDTH < 4096 && UML_HEIGHT < 4096, "too large for the timing");
+    enum { ACROSS = 160, DOWN = 30, CLOCK = (UML_WIDTH + ACROSS) * (UML_HEIGHT + DOWN) * 60 / 10000 };
+    static const uint8_t start[] = {
+        0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0,
+        0x55, 0xac, 1, 0, 0, 0, 0, 0, 0, 36, /* made by "UML", product 1, 2026 */
+        1, 4, 0xa0, 0, 0, 120, 0x06, /* EDID 1.4, digital, no physical size, sRGB, preferred size */
+        0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54, /* sRGB colours */
+        0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, /* no other sizes */
+    };
+    const uint8_t timing[18] = {
+        CLOCK & 255, CLOCK >> 8,
+        UML_WIDTH & 255, ACROSS, UML_WIDTH >> 8 << 4,
+        UML_HEIGHT & 255, DOWN, UML_HEIGHT >> 8 << 4,
+        48, 32, 3 << 4 | 10, 0, 0, 0, 0, 0, 0, 0x1a,
+    };
+    uint8_t *edid = reply->edid, sum = 0;
+    memcpy(edid, start, sizeof(start));
+    memcpy(edid + 54, timing, sizeof(timing));
+    memcpy(edid + 72, "\0\0\0\xfc\0UML\n         ", 18); /* its name */
+    edid[93] = edid[111] = 0x10; /* two unused entries */
+    for (int i = 0; i < 127; ++i) sum += edid[i];
+    edid[127] = -sum;
+    reply->size = 128;
+}
+
 static uint32_t set_scanout(const struct virtio_gpu_set_scanout *command) {
     struct virgl_renderer_resource_info info;
     if (command->scanout_id) return VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID;
@@ -319,6 +346,7 @@ static void handle(struct request *request) {
         struct virtio_gpu_ctrl_hdr hdr;
         struct virtio_gpu_resp_capset_info capset_info;
         struct virtio_gpu_resp_display_info display;
+        struct virtio_gpu_resp_edid edid;
         uint8_t bytes[4096];
     } reply;
     size_t length = sizeof(reply.hdr);
@@ -396,6 +424,15 @@ static void handle(struct request *request) {
         reply.display.pmodes[0].enabled = screen != NULL;
         length = sizeof(reply.display);
         result = VIRTIO_GPU_RESP_OK_DISPLAY_INFO;
+        break;
+    case VIRTIO_GPU_CMD_GET_EDID:
+        if (!screen) {
+            result = VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID;
+            break;
+        }
+        describe(&reply.edid);
+        length = sizeof(reply.edid);
+        result = VIRTIO_GPU_RESP_OK_EDID;
         break;
     case VIRTIO_GPU_CMD_SET_SCANOUT:
         result = screen ? set_scanout(&command.scanout) : VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID;
@@ -532,7 +569,7 @@ static bool control(int socket) {
     bool reply = false;
     switch (message.request) {
     case GET_FEATURES:
-        message.number = FEATURES;
+        message.number = FEATURES | (screen ? 1ull << VIRTIO_GPU_F_EDID : 0);
         reply = true;
         break;
     case GET_PROTOCOL_FEATURES:
