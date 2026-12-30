@@ -61,7 +61,7 @@ EOF
     echo "$stamp" > "$out/.stamp"
 fi
 if [[ ! -x $out/gpu_device || android/gpu_device.c -nt $out/gpu_device ||
-      android/virgl.h -nt $out/gpu_device || $out/.stamp -nt $out/gpu_device ]]; then
+      android/virgl.h -nt $out/gpu_device || android/uml_mailbox.h -nt $out/gpu_device || $out/.stamp -nt $out/gpu_device ]]; then
     clang --target=aarch64-linux-android29 --sysroot="$toolchain/sysroot" -L"$runtime" \
         -fPIE -pie -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=16384 \
         -I"$out" android/gpu_device.c -o "$out/gpu_device"

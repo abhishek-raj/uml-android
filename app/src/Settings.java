@@ -78,9 +78,8 @@ final class Settings {
     }
 
     Graphics graphics() {
-        if (alpine) return Graphics.FAST;
         if (saved.getBoolean("gpu_graphics", false)) return Graphics.GPU;
-        return !android16 && saved.getBoolean("compatible_graphics", false)
+        return !android16 && !alpine && saved.getBoolean("compatible_graphics", false)
                 ? Graphics.COMPATIBLE : Graphics.FAST;
     }
 

@@ -519,6 +519,10 @@ path containing another matching kernel and stub to test those instead.
 - `uml_desktop` on the kernel command line shows the app's screen, touches and sound as an
   ordinary DRM monitor, touchscreen and ALSA sound card. Alpine Linux with Phosh and Firefox ran on
   them unmodified. The app offers this as Alpine Linux. `linux/init.sh` starts it.
+  With `uml_desktop=gpu`, virtio-gpu brings the monitor instead, and `gpu_device` copies each
+  finished picture to the app's screen. The app uses this for Alpine with **Graphics: GPU**.
+  An animated page in Firefox showed 16-59 frames per second this way on a Galaxy S24 FE, and
+  4-14 on the CPU.
 - `bash probe.sh --maps`: uses more pages than the host allows mappings per process
   (65,530), as a large web page does, and checks their contents.
 - `bash probe.sh --nested`: runs a second UML inside the first and repeats the

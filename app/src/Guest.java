@@ -205,10 +205,12 @@ final class Guest {
             network[1] = -1;
             Settings.Graphics graphics = settings.graphics();
             if (graphics == Settings.Graphics.GPU) {
-                gpu = Gpu.start(context, image.dir);
+                gpu = image.alpine() ? Gpu.start(context, image.dir, frameFd, signal)
+                        : Gpu.start(context, image.dir);
                 if (gpu == null) {
                     graphics = Settings.Graphics.FAST;
-                    notice = "The GPU could not start, so Android is drawing on the CPU this time.";
+                    notice = "The GPU could not start, so " + image.release
+                            + " is drawing on the CPU this time.";
                 }
             }
             List<String> init = new ArrayList<>(Arrays.asList("qemu=1", "androidboot.hardware=redroid",
@@ -239,7 +241,8 @@ final class Guest {
                     "uml_audio_fd=" + sound.guestEnd(),
                     "uml_display_fd=" + frameFd, "uml_ready_fd=" + signal,
                     "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"));
-            if (image.alpine()) Collections.addAll(kernel, "ubd0=" + image.root, "uml_desktop");
+            if (image.alpine()) Collections.addAll(kernel, "ubd0=" + image.root,
+                    gpu != null ? "uml_desktop=gpu" : "uml_desktop");
             else Collections.addAll(kernel, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data);
             if (gpu != null) kernel.add("virtio_uml.device=" + gpu.socket + ":16");
             Uml guest = new Uml(context, image.dir, kernel, init,

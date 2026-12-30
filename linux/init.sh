@@ -100,8 +100,10 @@ fi
 [ -n "$zone" ] && [ -e "/usr/share/zoneinfo/$zone" ] && ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime
 
 # Firefox's own CPU renderer is much faster than its GPU one on Mesa's software GPU.
+cpu=true
+[ -e /dev/dri/renderD128 ] && cpu=false
 [ -d /usr/lib/firefox/defaults/pref ] &&
-    echo 'pref("gfx.webrender.software", true);' > /usr/lib/firefox/defaults/pref/uml.js
+    echo "pref(\"gfx.webrender.software\", $cpu);" > /usr/lib/firefox/defaults/pref/uml.js
 
 say "step Starting the desktop"
 mkdir -p /run/user/1000 /run/dbus
@@ -114,19 +116,23 @@ udevadm trigger --type=devices --action=add
 udevadm settle
 SEATD_VTBOUND=0 seatd -g video > /tmp/seatd.log 2>&1 &
 
+# Phosh's own file sets another size for the GPU's monitor.
+printf '[output:Virtual-1]\nscale = 1\n' > /run/phoc.ini
+
 cat > /run/session <<'E2'
-export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd WLR_RENDERER_ALLOW_SOFTWARE=1
+export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd
 export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=phosh
-export GSK_RENDERER=cairo MOZ_ENABLE_WAYLAND=1
+export MOZ_ENABLE_WAYLAND=1
 # Without a GPU, Mesa draws in threads and the compositor shows the frame before they are
 # done, which leaves black squares. Zero threads means that it draws before it returns.
-export LP_NUM_THREADS=0
+[ -e /dev/dri/renderD128 ] ||
+    export LP_NUM_THREADS=0 GSK_RENDERER=cairo WLR_RENDERER_ALLOW_SOFTWARE=1
 cd || exit
 gsettings set org.gnome.desktop.screensaver lock-enabled false
 gsettings set org.gnome.desktop.session idle-delay 0
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
 gsettings set mobi.phosh.shell app-filter-mode "[]"
-exec phoc -S -C /usr/share/phosh/phoc.ini -E 'sh -c "squeekboard & exec /usr/libexec/phosh --unlocked"'
+exec phoc -S -C /run/phoc.ini -E 'sh -c "squeekboard & exec /usr/libexec/phosh --unlocked"'
 E2
 (
     tries=0

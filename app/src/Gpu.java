@@ -10,6 +10,9 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 /** The process that draws a guest's OpenGL ES commands on the phone's GPU. */
@@ -35,8 +38,11 @@ final class Gpu {
         watch.start();
     }
 
-    /** Null if this phone's GPU cannot be used. The reason is in gpu.log. */
-    static Gpu start(Context context, File dir) {
+    /**
+     * Null if this phone's GPU cannot be used. The reason is in gpu.log. With the shared
+     * display and its frame signal in screen, it also gives the guest a monitor.
+     */
+    static Gpu start(Context context, File dir, int... screen) {
         String libs = context.getApplicationInfo().nativeLibraryDir;
         File socket = new File(dir, "gpu.sock");
         socket.delete();
@@ -44,10 +50,12 @@ final class Gpu {
         try (ParcelFileDescriptor log = ParcelFileDescriptor.open(new File(dir, "gpu.log"),
                 ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE
                         | ParcelFileDescriptor.MODE_WRITE_ONLY)) {
-            int pid = Native.spawn(new String[]{libs + "/libuml-gpu-device.so",
-                            libs + "/libvirglrenderer.so", socket.getPath()},
+            List<String> command = new ArrayList<>(Arrays.asList(libs + "/libuml-gpu-device.so",
+                    libs + "/libvirglrenderer.so", socket.getPath()));
+            for (int fd : screen) command.add(String.valueOf(fd));
+            int pid = Native.spawn(command.toArray(new String[0]),
                     new String[]{"PATH=/system/bin", "TMPDIR=" + context.getCacheDir()},
-                    dir.getPath(), log.getFd(), new int[0]);
+                    dir.getPath(), log.getFd(), screen);
             gpu = new Gpu(pid, socket);
         } catch (IOException e) {
             Log.e("UmlGuest", "Cannot start the GPU helper", e);

@@ -1,9 +1,12 @@
-/* A virtio-gpu for one UML guest, drawn by the phone's GPU: gpu_device LIBRARY SOCKET.
+/* A virtio-gpu for one UML guest, drawn by the phone's GPU:
+ * gpu_device LIBRARY SOCKET [SCREEN READY]
  *
  * UML connects to SOCKET and speaks vhost-user: it passes a descriptor for the
  * guest's memory, so commands and pictures are read there without copying them
- * through the socket. Every guest address is checked before use. There is no
- * virtual monitor; the guest only gets a render node. */
+ * through the socket. Every guest address is checked before use.
+ *
+ * With the app's shared screen and its frame eventfd, inherited as descriptors, the
+ * guest also gets a monitor. Android does without one and only uses a render node. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <linux/virtio_config.h>
@@ -13,10 +16,12 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "uml_mailbox.h"
 #include "virgl.h"
 
 /* Guest apps choose the command size, and it arrives in 4 KiB pieces. */
@@ -78,6 +83,12 @@ static struct { uint64_t guest, size; uint8_t *host; } regions[2];
 static struct queue queues[QUEUES];
 static struct waiting *waiting, **waiting_end = &waiting;
 static uint32_t last_fence;
+
+/* The monitor. */
+static uint8_t *screen;
+static int ready = -1;
+static uint32_t shown; /* the resource that the guest chose to show */
+static struct virtio_gpu_rect view;
 
 static __attribute__((noreturn, format(printf, 1, 2))) void stop(const char *format, ...) {
     va_list args;
@@ -242,6 +253,51 @@ static uint32_t submit(struct request *request, struct virtio_gpu_cmd_submit *co
         ? VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER : VIRTIO_GPU_RESP_OK_NODATA;
 }
 
+/* Copies the shown picture to the app's back frame and hands that over, like uml_display.c. */
+static uint32_t show(void) {
+    static uint32_t picture[UML_WIDTH * UML_HEIGHT];
+    static unsigned back = UML_BACK;
+    struct uml_mailbox *box = (void *)screen;
+    uint32_t *frame = (void *)(screen + UML_HEADER + back * UML_FRAME_SIZE);
+    if (shown) {
+        struct virgl_renderer_resource_info info;
+        if (virgl.resource_get_info(shown, &info)) return VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
+        bool swap = info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM ||
+                    info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+        struct virgl_box area = {view.x, view.y, 0, UML_WIDTH, UML_HEIGHT, 1};
+        struct iovec to = {picture, sizeof(picture)};
+        if (virgl.transfer_read_iov(shown, 0, 0, UML_WIDTH * 4, 0, &area, 0, &to, 1))
+            return VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
+        for (int i = 0; i < UML_WIDTH * UML_HEIGHT; ++i) {
+            uint32_t p = picture[i];
+            if (swap) p = (p & 0xff00) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+            frame[i] = p | 0xff000000;
+        }
+    } else {
+        memset(frame, 0, UML_FRAME_SIZE);
+    }
+    unsigned old = __atomic_exchange_n(&box->middle, back | UML_DIRTY, __ATOMIC_ACQ_REL);
+    back = (old & ~UML_DIRTY) < 3 ? old & ~UML_DIRTY : UML_BACK;
+    if (!(old & UML_DIRTY)) while (eventfd_write(ready, 1) && errno == EINTR) {}
+    return VIRTIO_GPU_RESP_OK_NODATA;
+}
+
+static uint32_t set_scanout(const struct virtio_gpu_set_scanout *command) {
+    struct virgl_renderer_resource_info info;
+    if (command->scanout_id) return VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID;
+    if (command->resource_id) {
+        if (virgl.resource_get_info(command->resource_id, &info))
+            return VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
+        if (command->r.width != UML_WIDTH || command->r.height != UML_HEIGHT ||
+            command->r.x > info.width || info.width - command->r.x < UML_WIDTH ||
+            command->r.y > info.height || info.height - command->r.y < UML_HEIGHT)
+            return VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
+    }
+    shown = command->resource_id;
+    view = command->r;
+    return shown ? VIRTIO_GPU_RESP_OK_NODATA : show();
+}
+
 static void handle(struct request *request) {
     static union {
         struct virtio_gpu_ctrl_hdr hdr;
@@ -255,10 +311,14 @@ static void handle(struct request *request) {
         struct virtio_gpu_cmd_submit submit;
         struct virtio_gpu_get_capset_info capset_info;
         struct virtio_gpu_get_capset capset;
+        struct virtio_gpu_set_scanout scanout;
+        struct virtio_gpu_resource_flush flush;
+        struct virtio_gpu_transfer_to_host_2d transfer_2d;
     } command;
     static union {
         struct virtio_gpu_ctrl_hdr hdr;
         struct virtio_gpu_resp_capset_info capset_info;
+        struct virtio_gpu_resp_display_info display;
         uint8_t bytes[4096];
     } reply;
     size_t length = sizeof(reply.hdr);
@@ -331,7 +391,27 @@ static void handle(struct request *request) {
             result = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
         break;
     }
+    case VIRTIO_GPU_CMD_GET_DISPLAY_INFO:
+        reply.display.pmodes[0].r = (struct virtio_gpu_rect){0, 0, UML_WIDTH, UML_HEIGHT};
+        reply.display.pmodes[0].enabled = screen != NULL;
+        length = sizeof(reply.display);
+        result = VIRTIO_GPU_RESP_OK_DISPLAY_INFO;
+        break;
+    case VIRTIO_GPU_CMD_SET_SCANOUT:
+        result = screen ? set_scanout(&command.scanout) : VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID;
+        break;
+    case VIRTIO_GPU_CMD_RESOURCE_FLUSH:
+        if (screen && shown && shown == command.flush.resource_id) result = show();
+        break;
+    case VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D: {
+        struct virtio_gpu_transfer_to_host_2d *t = &command.transfer_2d;
+        struct virgl_box box = {t->r.x, t->r.y, 0, t->r.width, t->r.height, 1};
+        if (virgl.transfer_write_iov(t->resource_id, 0, 0, 0, 0, &box, t->offset, NULL, 0))
+            result = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
+        break;
+    }
     case VIRTIO_GPU_CMD_RESOURCE_UNREF:
+        if (shown == command.unref.resource_id) shown = 0;
         detach(command.unref.resource_id);
         virgl.resource_unref(command.unref.resource_id);
         break;
@@ -497,7 +577,7 @@ static bool control(int socket) {
         serve(queue);
         break;
     case GET_CONFIG: {
-        struct virtio_gpu_config config = {.num_capsets = 2};
+        struct virtio_gpu_config config = {.num_scanouts = screen != NULL, .num_capsets = 2};
         uint8_t space[sizeof(message.config.data)] = {0};
         memcpy(space, &config, sizeof(config));
         if (message.config.offset > sizeof(space) ||
@@ -527,7 +607,12 @@ static bool control(int socket) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 5) return 2;
+    if (argc == 5) {
+        screen = mmap(NULL, UML_VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(argv[3]), 0);
+        if (screen == MAP_FAILED) stop("cannot open the screen: %s", strerror(errno));
+        ready = atoi(argv[4]);
+    }
     signal(SIGPIPE, SIG_IGN);  /* UML may exit while a command is running. */
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     if (snprintf(address.sun_path, sizeof(address.sun_path), "%s.new", argv[2]) >=

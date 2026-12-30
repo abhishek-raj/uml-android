@@ -137,11 +137,14 @@ def record_sound(path):
     return guest
 
 
-def start_gpu(folder):
-    """Run the guest's virtual GPU on the phone's real one."""
+def start_gpu(folder, screen=()):
+    """Run the guest's virtual GPU on the phone's real one.
+
+    With the shared display and its frame eventfd, it also gives the guest a monitor."""
     path = Path("run/gpu.sock")
     with open("gpu.log", "wb") as log:
-        process = subprocess.Popen([f"{folder}/gpu_device", f"{folder}/libvirglrenderer.so", path],
+        process = subprocess.Popen([f"{folder}/gpu_device", f"{folder}/libvirglrenderer.so", path,
+                                    *map(str, screen)], pass_fds=screen,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                    start_new_session=True)
     for _ in range(200):

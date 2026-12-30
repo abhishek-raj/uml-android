@@ -15,7 +15,8 @@ struct virgl_box { uint32_t x, y, z, w, h, d; };
     X(init) X(poll) X(get_poll_fd) X(context_create) X(context_destroy) X(resource_create) \
     X(resource_import_eglimage) X(resource_unref) X(resource_attach_iov) X(resource_detach_iov) \
     X(ctx_attach_resource) X(ctx_detach_resource) X(submit_cmd) X(create_fence) \
-    X(transfer_read_iov) X(transfer_write_iov) X(get_cap_set) X(fill_caps) X(force_ctx_0)
+    X(transfer_read_iov) X(transfer_write_iov) X(get_cap_set) X(fill_caps) X(force_ctx_0) \
+    X(resource_get_info)
 
 static struct {
 #define X(name) __typeof__(virgl_renderer_##name) *name;

@@ -136,7 +136,6 @@ public final class MainActivity extends Activity {
         graphics.setText("Graphics: " + settings.graphics().label);
         for (Button option : new Button[]{memory, cores, graphics})
             option.setVisibility(stopped ? View.VISIBLE : View.GONE);
-        if (image.alpine()) graphics.setVisibility(View.GONE);
         reset.setText("Reset " + name + "…");
         reset.setVisibility(stopped && image.installed() ? View.VISIBLE : View.GONE);
         check.setVisibility(stopped ? View.VISIBLE : View.GONE);
@@ -291,7 +290,7 @@ public final class MainActivity extends Activity {
                 "GPU (experimental): smoother, but apps may look wrong or crash",
                 "Fast: draws on the CPU",
                 "Compatible: slower, use it if the screen looks wrong"};
-        // Android 16 has no Compatible mode, which is last.
+        // Only Android 12 has the Compatible mode, which is last.
         boolean android12 = guest.selected().release == Image.Release.ANDROID_12;
         choose("Graphics", android12 ? names : Arrays.copyOf(names, 2), settings.graphics().ordinal(),
                 i -> settings.setGraphics(Settings.Graphics.values()[i]));
@@ -323,7 +322,7 @@ public final class MainActivity extends Activity {
     private void checkGraphics() {
         run(() -> Check.graphics(getApplicationContext(), this::log)
                 ? "This phone's GPU can draw for the guest. To use it, choose Graphics: GPU."
-                : "The GPU cannot be used here yet. Android still works without it.");
+                : "The GPU cannot be used here yet. The guest still works without it.");
     }
 
     private void run(Supplier<String> test) {

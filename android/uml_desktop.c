@@ -37,17 +37,19 @@ struct desktop {
 	struct drm_connector connector;
 };
 
-static bool enabled __initdata;
+static bool enabled __initdata, gpu_monitor __initdata;
 
 static int __init desktop_setup(char *arg, int *add)
 {
 	*add = 0;
 	enabled = true;
+	gpu_monitor = !strcmp(arg, "=gpu");
 	return 0;
 }
 __uml_setup("uml_desktop", desktop_setup,
-"uml_desktop\n"
-"    Offer the shared display as a DRM monitor and its input as a touchscreen.\n\n");
+"uml_desktop[=gpu]\n"
+"    Offer the shared display as a DRM monitor, its input as a touchscreen, and a\n"
+"    sound card. With gpu, virtio-gpu brings the monitor.\n\n");
 
 /* Monitor */
 
@@ -330,7 +332,7 @@ static int __init desktop_init(void)
 	parent = faux_device_create("uml-desktop", NULL, NULL);
 	if (!parent)
 		return -ENODEV;
-	err = monitor_init(&parent->dev);
+	err = gpu_monitor ? 0 : monitor_init(&parent->dev);
 	if (err)
 		pr_err("uml-desktop: no monitor: %d\n", err);
 	err = touch_init(&parent->dev);
