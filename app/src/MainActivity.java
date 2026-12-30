@@ -205,7 +205,7 @@ public final class MainActivity extends Activity {
                             + " MiB free. Each system has its own apps and files."
                             + (release == Image.Release.ANDROID_16
                             ? " Android 16 is experimental. The first boot can take several minutes." : "")
-                            + (image.alpine() ? " Alpine is experimental and has no sound yet. The first start "
+                            + (image.alpine() ? " Alpine is experimental. The first start "
                             + "takes a few minutes. The user's password is 1234." : ""))
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton(offline ? "Import" : "Download",

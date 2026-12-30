@@ -87,6 +87,19 @@ static ssize_t audio_write(struct file *file, const char __user *buf,
 	return n;
 }
 
+int uml_sound_write(const void *samples, int len)
+{
+	int n;
+
+	if (sound_fd < 0)
+		return -ENODEV;
+	guard(mutex)(&sound);
+	do {
+		n = os_write_file(sound_fd, samples, len);
+	} while (n == -EINTR);
+	return n;
+}
+
 static const struct file_operations audio_ops = {
 	.open = nonseekable_open,
 	.write = audio_write,

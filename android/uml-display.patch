@@ -1,9 +1,24 @@
+--- a/arch/um/drivers/Kconfig
++++ b/arch/um/drivers/Kconfig
+@@ -2,6 +2,11 @@
+ 
+ menu "UML Character Devices"
+ 
++config UML_DESKTOP_SOUND
++	bool "Sound card for desktops that plays through the app"
++	depends on SND=y
++	select SND_PCM
++
+ config STDERR_CONSOLE
+ 	bool "stderr console"
+ 	default y
 --- a/arch/um/drivers/Makefile
 +++ b/arch/um/drivers/Makefile
-@@ -26,3 +26,5 @@
+@@ -26,3 +26,6 @@
  obj-y := stdio_console.o fd.o chan_kern.o chan_user.o line.o
 +obj-y += uml_display.o
 +obj-$(CONFIG_DRM_GEM_SHMEM_HELPER) += uml_desktop.o
++obj-$(CONFIG_UML_DESKTOP_SOUND) += uml_sound.o
  obj-$(CONFIG_SSL) += ssl.o
  obj-$(CONFIG_STDERR_CONSOLE) += stderr_console.o
 --- a/arch/um/os-Linux/mem.c

@@ -516,8 +516,8 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,
   agree with system calls while other processes read them, and stay correct
   after setting the time and after idling.
-- `uml_desktop` on the kernel command line shows the app's screen and touches as an
-  ordinary DRM monitor and touchscreen. Alpine Linux with Phosh and Firefox ran on
+- `uml_desktop` on the kernel command line shows the app's screen, touches and sound as an
+  ordinary DRM monitor, touchscreen and ALSA sound card. Alpine Linux with Phosh and Firefox ran on
   them unmodified. The app offers this as Alpine Linux. `linux/init.sh` starts it.
 - `bash probe.sh --nested`: runs a second UML inside the first and repeats the
   Binder check in it. Further options go to the inner one, such as `--bench`.

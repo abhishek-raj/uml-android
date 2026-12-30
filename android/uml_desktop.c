@@ -336,6 +336,9 @@ static int __init desktop_init(void)
 	err = touch_init(&parent->dev);
 	if (err)
 		pr_err("uml-desktop: no touchscreen: %d\n", err);
+	err = IS_ENABLED(CONFIG_UML_DESKTOP_SOUND) ? uml_sound_init(&parent->dev) : 0;
+	if (err)
+		pr_err("uml-desktop: no sound card: %d\n", err);
 	return 0;
 }
 late_initcall(desktop_init);

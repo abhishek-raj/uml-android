@@ -22,7 +22,7 @@ if [[ ! -f .patched ]]; then
         tar -xz --strip-components=1 -C haven
     if [[ ${1:-} == --check-patches ]]; then
         for path in arch/um/os-Linux/skas/process.c arch/um/os-Linux/main.c arch/um/drivers/vector_kern.c \
-                    arch/arm64/um/Kconfig arch/um/drivers/Makefile arch/um/os-Linux/mem.c \
+                    arch/arm64/um/Kconfig arch/um/drivers/Makefile arch/um/drivers/Kconfig arch/um/os-Linux/mem.c \
                     arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h \
                     arch/arm64/um/vdso/Makefile arch/arm64/um/vdso/vdso.lds.S arch/arm64/um/vdso/vma.c \
                     arch/um/include/shared/os.h arch/um/os-Linux/time.c kernel/locking/mutex.c \
@@ -103,6 +103,7 @@ fi
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
 install -C -m644 "$base/android/uml_desktop.c" linux/arch/um/drivers/uml_desktop.c
+install -C -m644 "$base/android/uml_sound.c" linux/arch/um/drivers/uml_sound.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h
 if [[ ${1:-} == --check-patches ]]; then
     exit 0

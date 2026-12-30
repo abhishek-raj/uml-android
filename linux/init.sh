@@ -4,7 +4,8 @@
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
 packages="phosh phoc squeekboard firefox gnome-console doas dbus dbus-x11 eudev seatd linux-pam
     mesa-dri-gallium mesa-gles mesa-egl adwaita-icon-theme gsettings-desktop-schemas
-    font-dejavu font-noto-devanagari font-noto-emoji tzdata"
+    font-dejavu font-noto-devanagari font-noto-emoji tzdata
+    pulseaudio pulseaudio-alsa pulseaudio-utils alsa-utils"
 ready=/var/lib/uml-desktop
 
 say() { echo "uml-android: $*"; }
@@ -24,8 +25,12 @@ halt() {
     sleep 0.5
     killall5 -9
     sync
-    # If this fails, leave the disk to the app's SysRq fallback.
-    mount -o remount,ro / && poweroff -f
+    # Closed programs can keep the disk busy a little longer. If it stays busy, leave it
+    # to the app's SysRq fallback.
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+        mount -o remount,ro / 2> /dev/null && poweroff -f
+        sleep 0.3
+    done
     while :; do sleep 60; done
 }
 
@@ -57,7 +62,10 @@ for option in "$@"; do
     esac
 done
 
-if [ ! -e $ready ]; then
+# Also adds what a newer version of the app needs. Compare words, not line breaks.
+# shellcheck disable=SC2086
+packages=$(echo $packages)
+if [ "$(cat $ready 2> /dev/null)" != "$packages" ]; then
     say "step Downloading the package list"
     mkfifo /tmp/progress
     (
@@ -73,17 +81,20 @@ if [ ! -e $ready ]; then
     if ! { apk update --no-progress && apk add --no-cache --progress-fd 3 $packages 3> /tmp/progress; } \
             > /tmp/install.log 2>&1; then
         tail -n 20 /tmp/install.log
-        say "failed: Alpine could not download its desktop. Check the internet connection and start it again."
-        halt
+        if [ ! -e $ready ]; then
+            say "failed: Alpine could not download its desktop. Check the internet connection and start it again."
+            halt
+        fi
+        packages= # It worked before, so start anyway and try again next time.
     fi
     id user > /dev/null 2>&1 || adduser -D -g User user
     for group in wheel video input audio seat; do addgroup user $group 2> /dev/null; done
-    echo user:1234 | chpasswd 2> /dev/null
+    [ -e $ready ] || echo user:1234 | chpasswd 2> /dev/null
     mkdir -p /etc/doas.d
     echo 'permit persist :wheel' > /etc/doas.d/wheel.conf
     dbus-uuidgen --ensure
     mkdir -p "${ready%/*}"
-    : > $ready
+    [ -z "$packages" ] || echo "$packages" > $ready
     sync
 fi
 [ -n "$zone" ] && [ -e "/usr/share/zoneinfo/$zone" ] && ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime
@@ -94,7 +105,8 @@ chown user:user /run/user/1000
 chmod 700 /run/user/1000
 dbus-daemon --system --fork
 udevd --daemon
-udevadm trigger
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
 udevadm settle
 SEATD_VTBOUND=0 seatd -g video > /tmp/seatd.log 2>&1 &
 

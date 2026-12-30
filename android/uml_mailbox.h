@@ -23,10 +23,15 @@ struct uml_mailbox {
 };
 
 #ifdef __KERNEL__
+struct device;
 /* Draws the next frame and shows it. Fails unless the host uses three frames. */
 int uml_display_publish(void (*draw)(void *frame, void *data), void *data);
 /* Takes one event of at most UML_EVENT_SIZE bytes, if there is one. */
 bool uml_input_next(char *event);
+/* Gives the host at most 4096 bytes. Never waits: returns -EAGAIN if it has no room. */
+int uml_sound_write(const void *samples, int len);
+/* Adds the desktop's sound card. */
+int uml_sound_init(struct device *parent);
 /* Calls wake, from an interrupt, whenever there may be new events. */
 void uml_input_attach(void (*wake)(void));
 #endif
