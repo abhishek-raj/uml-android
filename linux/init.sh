@@ -99,6 +99,10 @@ if [ "$(cat $ready 2> /dev/null)" != "$packages" ]; then
 fi
 [ -n "$zone" ] && [ -e "/usr/share/zoneinfo/$zone" ] && ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime
 
+# Firefox's own CPU renderer is much faster than its GPU one on Mesa's software GPU.
+[ -d /usr/lib/firefox/defaults/pref ] &&
+    echo 'pref("gfx.webrender.software", true);' > /usr/lib/firefox/defaults/pref/uml.js
+
 say "step Starting the desktop"
 mkdir -p /run/user/1000 /run/dbus
 chown user:user /run/user/1000
@@ -114,6 +118,9 @@ cat > /run/session <<'E2'
 export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd WLR_RENDERER_ALLOW_SOFTWARE=1
 export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=phosh
 export GSK_RENDERER=cairo MOZ_ENABLE_WAYLAND=1
+# Without a GPU, Mesa draws in threads and the compositor shows the frame before they are
+# done, which leaves black squares. Zero threads means that it draws before it returns.
+export LP_NUM_THREADS=0
 cd || exit
 gsettings set org.gnome.desktop.screensaver lock-enabled false
 gsettings set org.gnome.desktop.session idle-delay 0

@@ -519,6 +519,8 @@ path containing another matching kernel and stub to test those instead.
 - `uml_desktop` on the kernel command line shows the app's screen, touches and sound as an
   ordinary DRM monitor, touchscreen and ALSA sound card. Alpine Linux with Phosh and Firefox ran on
   them unmodified. The app offers this as Alpine Linux. `linux/init.sh` starts it.
+- `bash probe.sh --maps`: uses more pages than the host allows mappings per process
+  (65,530), as a large web page does, and checks their contents.
 - `bash probe.sh --nested`: runs a second UML inside the first and repeats the
   Binder check in it. Further options go to the inner one, such as `--bench`.
   A system call in the inner guest took about 0.4 ms, a thousand times longer than

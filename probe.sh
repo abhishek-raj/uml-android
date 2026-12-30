@@ -33,6 +33,7 @@ disk=()
 args=()
 initrd=$work/init.cpio
 memory=128M
+limit=45
 launcher=()
 if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
     args=(-- "$1")
@@ -64,8 +65,9 @@ if [[ ${1:-} == --nested ]]; then
         cpio -o -H newc --owner=0:0) > "$initrd/all.cpio"
     initrd+=/all.cpio
 fi
+if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
-    --jit|--clock|--ashmem|--bpf|--uffd) args=(-- "$1") ;;
+    --jit|--clock|--ashmem|--bpf|--uffd|--maps) args=(-- "$1") ;;
 esac
 if [[ ${1:-} == --bench ]]; then
     echo "Native Termux:"
@@ -81,7 +83,7 @@ if [[ ${1:-} == --disk || ${1:-} == --memory ]]; then
     mkfs.ext4 -q -F "$image"
     disk=("ubd0=$image")
 fi
-"${launcher[@]}" timeout -k 3 45 "$UML_DIR/libvmlinux.so" "mem=$memory" "uml_dir=$work/run" \
+"${launcher[@]}" timeout -k 3 "$limit" "$UML_DIR/libvmlinux.so" "mem=$memory" "uml_dir=$work/run" \
     "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=${UML_SPIN_US:-100}" "ncpus=${UML_CPUS:-1}" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
     "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
@@ -110,3 +112,4 @@ if [[ ${1:-} == --nested ]]; then
     [[ $(grep -c 'probe: Binder PASS' boot.log) == 2 ]]
     ! grep -qE 'probe: .*(FAIL|failed)' boot.log || exit 1
 fi
+if [[ ${1:-} == --maps ]]; then grep -q 'probe: maps PASS' boot.log; fi

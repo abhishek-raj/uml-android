@@ -497,6 +497,48 @@ static int probe_gpu(void) {
     return pid < 0 || waitpid(pid, &status, 0) != pid || status;
 }
 
+/*
+ * Uses more separate pages than the host allows mappings in one process (65530).
+ * Unwritten pages all share one zero page, so each needs its own mapping.
+ */
+static int probe_maps(void) {
+    enum { PAGES = 100000, STEP = 10 };
+    int bad = 0, status;
+    char *p = mmap(NULL, PAGES * 4096UL, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return 1;
+    for (int round = 0; round < 3; ++round) {
+        long long start = now_ns();
+        for (size_t i = 0; i < PAGES; ++i) {
+            volatile uint64_t *word = (void *)(p + i * 4096);
+            bad += *word != (round && i % STEP == 0 ? stamp(i, round - 1) : 0);
+            if (i % STEP == 0) *word = stamp(i, round);
+        }
+        printf("probe: maps round %d: %lld ms\n", round, (now_ns() - start) / 1000000);
+    }
+    /* A child starts with all of them at once, and its writes must stay private. */
+    pid_t pid = fork();
+    if (!pid) {
+        for (size_t i = 0; i < PAGES; i += STEP) {
+            bad += *(uint64_t *)(p + i * 4096) != stamp(i, 2);
+            *(uint64_t *)(p + i * 4096) = 0;
+        }
+        _exit(bad != 0);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status) return 1;
+    for (size_t i = 0; i < PAGES; i += STEP) bad += *(uint64_t *)(p + i * 4096) != stamp(i, 2);
+    /* A page that was just in use must fault once it is removed. */
+    pid = fork();
+    if (!pid) {
+        for (size_t i = 0; i < PAGES; ++i) *(volatile char *)(p + i * 4096);
+        if (munmap(p, PAGES * 4096UL)) _exit(1);
+        *(volatile char *)(p + (PAGES - 10) * 4096UL);
+        _exit(0);
+    }
+    return bad || pid < 0 || waitpid(pid, &status, 0) != pid || !WIFSIGNALED(status) ||
+           WTERMSIG(status) != SIGSEGV;
+}
+
 /* Boots this kernel again as a program, passing any further options to its probe. */
 static int probe_nested(char **options) {
     static char *args[17] = {"/vmlinux", "mem=128M", "uml_dir=/dev/shm", "ncpus=2", "seccomp=on",
@@ -539,6 +581,8 @@ int main(int argc, char **argv) {
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--uffd"))
             printf("probe: userfaultfd %s\n", probe_uffd() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--maps"))
+            printf("probe: maps %s\n", probe_maps() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--nested"))
             printf("probe: nested %s\n", probe_nested(argv + 2) ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--gpu"))

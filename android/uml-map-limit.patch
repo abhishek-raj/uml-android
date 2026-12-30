@@ -1,0 +1,160 @@
+--- a/arch/um/include/shared/skas/mm_id.h
++++ b/arch/um/include/shared/skas/mm_id.h
+@@ -14,6 +14,10 @@
+ 	int pid;
+ 	unsigned long stack;
+ 	int syscall_data_len;
++
++	/* The host once had no room for more mappings. See evict_stub_maps(). */
++	int evicted;
++	int evict_tries;
+ 
+ 	/* Only used with SECCOMP mode */
+ 	int sock;
+--- a/arch/um/kernel/skas/mmu.c
++++ b/arch/um/kernel/skas/mmu.c
+@@ -80,6 +80,7 @@
+ 	}
+ 
+ 	/* Ensure the new MM is clean and nothing unwanted is mapped */
++	new_id->evicted = new_id->evict_tries = 0;
+ 	unmap(new_id, 0, STUB_START);
+ 
+ 	return 0;
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -395,6 +395,36 @@
+ }
+ 
+ /*
++ * The fault may be for a page that the guest's tables have but the stub does not,
++ * because evict_stub_maps() dropped it. Nothing else would send it again. After an
++ * eviction the neighbours are probably missing too, so send them along.
++ */
++static void um_refill(struct mm_struct *mm, struct vm_area_struct *vma,
++		      unsigned long address)
++{
++	unsigned long size = READ_ONCE(mm->context.id.evicted) ? 16 * PAGE_SIZE : PAGE_SIZE;
++	unsigned long start = max(ALIGN_DOWN(address, size), vma->vm_start);
++	unsigned long end = min(ALIGN_DOWN(address, size) + size, vma->vm_end);
++	unsigned long addr;
++	spinlock_t *ptl;
++	pte_t *pte;
++
++	address &= PAGE_MASK;
++	pte = pte_offset_map_lock(mm, pmd_off(mm, address), address, &ptl);
++	if (!pte)
++		return;
++	if (pte_present(*pte) && !pte_needsync(*pte)) {
++		pte_t *p = pte - ((address - start) >> PAGE_SHIFT);
++
++		for (addr = start; addr < end; addr += PAGE_SIZE, p++)
++			if (pte_present(*p))
++				*p = pte_mkneedsync(*p);
++		um_tlb_mark_sync(mm, start, end);
++	}
++	pte_unmap_unlock(pte, ptl);
++}
++
++/*
+  * Note this is constrained to return 0, -EFAULT, -EACCES, -ENOMEM by
+  * segv().
+  */
+@@ -468,6 +498,9 @@
+ 		pte = pte_offset_kernel(pmd, address);
+ 	} while (!pte_present(*pte));
+ 	err = 0;
++
++	if (is_user)
++		um_refill(mm, vma, address);
+ 
+ 	/*
+ 	 * The fault is resolved but not yet published to the stub -- that
+--- a/arch/um/os-Linux/skas/mem.c
++++ b/arch/um/os-Linux/skas/mem.c
+@@ -130,7 +130,9 @@
+ 	 * otherwise it will be zero (but we do not need to rely on that).
+ 	 */
+ 	if (proc_data->err < 0) {
+-		syscall_stub_dump_error(mm_idp);
++		/* userspace() recovers from this one. */
++		if (proc_data->err != -ENOMEM)
++			syscall_stub_dump_error(mm_idp);
+ 
+ 		/* Store error code in case someone tries to add more syscalls */
+ 		mm_idp->syscall_data_len = proc_data->err;
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -811,6 +811,26 @@
+ }
+ #endif
+ 
++/*
++ * The host allows a process a limited number of mappings (vm.max_map_count, 65530
++ * by default and on Android), and nearly every guest page needs its own. Treat them
++ * as a cache: when it is full, drop them all. Pages come back as they are used, see
++ * um_refill() in trap.c. This also covers mappings that the failed batch lost, and
++ * those that it should have removed.
++ */
++static int evict_stub_maps(struct mm_id *mm_idp)
++{
++	/* No progress since the last time: the host is really out of memory. */
++	if (mm_idp->evict_tries++ > 2)
++		return -ENOMEM;
++
++	__atomic_store_n(&mm_idp->evicted, 1, __ATOMIC_RELAXED);
++	mm_idp->syscall_data_len = 0;
++	mm_idp->syscall_fd_num = 0;
++	unmap(mm_idp, 0, STUB_START);
++	return syscall_stub_flush(mm_idp);
++}
++
+ void userspace(struct uml_pt_regs *regs)
+ {
+ 	int err, status, op;
+@@ -858,6 +878,12 @@
+ 
+ 		current_mm_sync();
+ 
++		/* A batch that was sent early, because it was full, failed. */
++		if (mm_id->syscall_data_len == -ENOMEM && evict_stub_maps(mm_id)) {
++			report_enomem();
++			fatal_sigsegv();
++		}
++
+ 		if (using_seccomp) {
+ 			struct stub_data *proc_data = (void *) mm_id->stack;
+ 
+@@ -878,6 +904,17 @@
+ 			wait_stub_done_seccomp(mm_id, 0, 0);
+ 
+ 			sig = proc_data->signal;
++
++			/* The guest did not run, so its registers are unchanged. */
++			if (proc_data->err == -ENOMEM) {
++				if (evict_stub_maps(mm_id)) {
++					report_enomem();
++					fatal_sigsegv();
++				}
++				exit_turnstile(mm_id);
++				continue;
++			}
++			mm_id->evict_tries = 0;
+ 
+ 			if (sig == SIGTRAP && proc_data->err != 0) {
+ 				printk(UM_KERN_ERR "%s - Error flushing stub syscalls",
+@@ -917,6 +954,14 @@
+ 
+ 			/* Flush out any pending syscalls */
+ 			err = syscall_stub_flush(mm_id);
++			if (err == -ENOMEM) {
++				err = evict_stub_maps(mm_id);
++				if (!err) {
++					exit_turnstile(mm_id);
++					continue;
++				}
++			}
++			mm_id->evict_tries = 0;
+ 			if (err) {
+ 				if (err == -ENOMEM)
+ 					report_enomem();
