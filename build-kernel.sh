@@ -122,7 +122,10 @@ if [[ ! -f .map-limit-patched ]]; then
 fi
 if [[ ! -f .smp-mm-patched ]]; then
     patch --batch --forward -F0 -d linux -p1 < "$base/android/uml-smp-mm.patch"
-    touch .smp-mm-patched
+    sha256sum < "$base/android/uml-smp-mm.patch" > .smp-mm-patched
+elif ! sha256sum < "$base/android/uml-smp-mm.patch" | cmp -s - .smp-mm-patched; then
+    echo "Cached SMP memory patch differs. Rebuild with a fresh build/native directory." >&2
+    exit 1
 fi
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c

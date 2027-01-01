@@ -724,7 +724,7 @@
  }
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
-@@ -856,6 +856,16 @@
+@@ -858,6 +858,16 @@
  	return syscall_stub_flush(mm_idp);
  }
  

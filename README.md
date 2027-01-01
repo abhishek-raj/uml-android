@@ -550,6 +550,12 @@ path containing another matching kernel and stub to test those instead.
   experiment. A failed build with `.parallel-active` left in
   `build/native` requires checking and reversing the experimental patch in
   the cached tree before clearing the marker.
+- `python3 -B android/bench_threads.py [CPUS] [--swap]`: times `pigz`, `xz`, `7z`
+  and `zstd` in a RAM-only Alpine guest on the normal and the parallel kernel and
+  checks their output. `--swap` runs the parallel kernel first. Downloads about
+  7 MB once. One run is a quick sample.
+- `UML_SECCOMP=off bash probe.sh --threads`: the same checks in ptrace mode, which
+  has a single guest CPU, so throughput is not compared.
 - `bash probe.sh --stub-loss [--parallel]`: kills the host process of 30 busy
   guest programs, one after the other. Each loss may only end that program.
 - `bash probe.sh`: boot with 128 MiB of guest RAM, mount BinderFS and query

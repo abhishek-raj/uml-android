@@ -266,8 +266,8 @@ static int probe_cow_flush(void) {
     }
     for (int i = 0; i < PAGES; ++i) p[i * 4096] = 2;
     atomic_store(&r.closed, 1);
-    kill(child, SIGKILL);
-    int bad = child < 0 || waitpid(child, NULL, 0) != child || pthread_join(thread, NULL);
+    int bad = pthread_join(thread, NULL) || child < 0;
+    if (child > 0) bad |= kill(child, SIGKILL) || waitpid(child, NULL, 0) != child;
     printf("probe: copy-on-write flush done\n");
     return bad | munmap((void *)p, PAGES * 4096);
 }
@@ -313,7 +313,7 @@ static int probe_fork_snapshot(void) {
     return leaked != 0;
 }
 
-static atomic_uint churn_errors;
+static atomic_uint churn_errors, churn_failures;
 
 /* Every page carries its own value, so a page that is mapped in the wrong place,
  * or that the kernel reused too early, does not read back. */
@@ -323,17 +323,21 @@ static void *churn_worker(void *arg) {
     for (unsigned round = 1; round <= 40; ++round) {
         volatile unsigned *p = mmap(NULL, PAGES * 4096, PROT_READ | PROT_WRITE,
                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED) break;
+        if (p == MAP_FAILED) {
+            atomic_fetch_add(&churn_failures, 1);
+            break;
+        }
         for (unsigned i = 0; i < PAGES; ++i) {
             if (p[i * WORDS]) atomic_fetch_add(&churn_errors, 1);
             p[i * WORDS] = seed | round << 8 | i;
         }
-        madvise((void *)(p + 32 * WORDS), 32 * 4096, MADV_DONTNEED);
-        mprotect((void *)p, 16 * 4096, PROT_READ);
+        if (madvise((void *)(p + 32 * WORDS), 32 * 4096, MADV_DONTNEED) ||
+            mprotect((void *)p, 16 * 4096, PROT_READ))
+            atomic_fetch_add(&churn_failures, 1);
         for (unsigned i = 0; i < PAGES; ++i)
             if (p[i * WORDS] != (i >= 32 && i < 64 ? 0 : (seed | round << 8 | i)))
                 atomic_fetch_add(&churn_errors, 1);
-        munmap((void *)p, PAGES * 4096);
+        if (munmap((void *)p, PAGES * 4096)) atomic_fetch_add(&churn_failures, 1);
     }
     return NULL;
 }
@@ -370,10 +374,12 @@ static int probe_churn(void) {
         if (!child) _exit(0);
         if (child < 0 || waitpid(child, NULL, 0) != child) return 1;
     }
-    for (int i = 0; i < 6; ++i) pthread_join(threads[i], NULL);
-    printf("probe: six threads changing mappings, %u wrong pages, %lld ms\n",
-           atomic_load(&churn_errors), (now_ns() - start) / 1000000);
-    return atomic_load(&churn_errors) != 0;
+    for (int i = 0; i < 6; ++i)
+        if (pthread_join(threads[i], NULL)) return 1;
+    unsigned wrong = atomic_load(&churn_errors), failed = atomic_load(&churn_failures);
+    printf("probe: six threads changing mappings, %u wrong pages, %u failed calls, %lld ms\n",
+           wrong, failed, (now_ns() - start) / 1000000);
+    return wrong || failed;
 }
 
 static void *touch_worker(void *arg) {
@@ -548,12 +554,19 @@ static int probe_exec_threads(void) {
 }
 
 static int probe_threads(int parallel) {
-    atomic_uint ready = 3;
-    struct cpu_worker single = {.cpu = 0, .ready = &ready};
-    compute(&single);
-    if (!single.elapsed) return 1;
-    if (probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0))
-        return 1;
+    cpu_set_t cpus;
+    if (sched_getaffinity(0, sizeof(cpus), &cpus)) return 1;
+    if (CPU_COUNT(&cpus) > 1) {
+        atomic_uint ready = 3;
+        struct cpu_worker single = {.cpu = 0, .ready = &ready};
+        compute(&single);
+        if (!single.elapsed || probe_pair(single.elapsed, single.result, 1) ||
+            probe_pair(single.elapsed, single.result, 0))
+            return 1;
+    } else {
+        puts("probe: one CPU, throughput not compared");
+        if (parallel) return 1;
+    }
     int failed = probe_mremap_holes();
     failed |= probe_sigbus();
     failed |= probe_device_copy();

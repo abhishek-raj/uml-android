@@ -14,8 +14,9 @@ the table with the relevant ID, commit and remaining work. See the
 
 - Update this file with every feature commit: **Done**, or a progress note.
 - Use quick checks while developing: stop as soon as one short run shows which is
-  faster, and don't average. Repeat runs only to catch rare failures. Exact gains are measured at the end by
-  building specific commits (#24), without other load on the phone.
+  faster, and don't average. Repeat runs only to catch rare failures. Exact gains
+  are measured at the end by building specific commits (#24), without other load
+  on the phone.
 - A new test must also be seen to fail, on the old code or a deliberately broken
   build, before its pass counts.
 - Review every change before its commit, and keep commits separate.
@@ -25,7 +26,8 @@ the table with the relevant ID, commit and remaining work. See the
 
 Found on 1 January 2027. They affect the kernel in APKs built before
 `android/uml-smp-mm.patch`, which fixes them. "Before" and "after" are results of
-the same test on the old and the fixed kernel.
+the same test on the old and the fixed kernel, added up over the versions of the
+patch. A `[~]` fix is in the code, but no test has shown the bug.
 
 | Fixed | Bug | Before | After |
 |:---:|---|---|---|
@@ -34,16 +36,18 @@ the same test on the old and the fixed kernel.
 | [x] | The guest freezes when the host kills a stub while its mappings change | 2 of 2 runs | 0 of 540 kills |
 | [x] | A bus error ends the program's stub instead of raising `SIGBUS`, and the guest panics if that was `init` | Every run | Delivered |
 | [x] | A thread can still write through its old mapping after `fork()`; the same gap could corrupt pages being swapped out | 1 of 50 rounds, once | 0 of 650 |
-| [x] | Discarded pages can stay mapped after their page table was freed, or when `munmap()` and another flush overlap | Found in review only | Not reproduced |
-| [x] | `SIGBUS` reports the address of an earlier page fault | Found in review only | Correct address (seccomp mode) |
-| [x] | A failed stub start leaves a freed entry in the list of address spaces | Found in review only | Not tested |
+| [~] | Discarded pages can stay mapped after their page table was freed, or when `munmap()` and another flush overlap | Found in review only | Not reproduced |
+| [x] | `SIGBUS` reports the address of an earlier page fault | Found in review only | Correct address |
+| [x] | In ptrace mode, the guest panics when a program loses its stub | 3 of 3 runs | 0 of 90 kills |
+| [~] | In ptrace mode, a stub that dies while its mappings change can leave memory locks held | Found in review only | 0 of 90 kills |
+| [~] | A failed stub start leaves a freed entry in the list of address spaces | Found in review only | Not tested |
 
 Still open:
 
-- `probe.sh --threads` fails with `UML_SECCOMP=off` (ptrace mode), on the old kernel too.
-- Android ends guests that exceed its child process limit (`Trimming phantom processes` in logcat),
-  seen while Android 16 booted. Turn on "Disable child process restrictions" before using a guest.
-- In ptrace mode, `SIGBUS` still reports the address of an earlier page fault.
+- Android ends guests that exceed its child process limit (`Trimming phantom
+  processes` in logcat), seen while Android 16 booted. Turn on "Disable child
+  process restrictions" before using a guest.
+- Commit `d642800` can't build the parallel kernel. Use `141388d` or later for it.
 
 ## Proposed milestones
 
@@ -99,18 +103,23 @@ balloon that adjusts usable capacity.
 | 23 | [ ] | P1 | Thermal-aware performance profiles | 5/10 | Sustain performance without overheating |
 | 24 | [ ] | P1 | Reproducible commit-to-commit benchmarks | 4/10 | Quantify gains and regressions between revisions |
 
-**Progress:** #11: `0b6fabc` defers consumer fence waits; producer waits
-remain. #12: `4761233` adds a baseline; the separate parallel test kernel
-runs one lane per guest CPU for a multithreaded process. The invalidation in
-`2f8e66f` did not work, and its test could not fail; both are replaced. The new
-version passed 34 four-CPU stress runs and 420 deliberate stub kills.
-In one quick run in a RAM-only Alpine guest with four CPUs, `pigz`, `xz`, `7z` and
-`zstd` with four threads took 0.8, 4.3, 4.2 and 1.9 s, against 4.6, 13.0, 14.5 and
-2.8 s on the normal kernel. Still open: why a stub once died by itself (not seen
-again), persistent disks, desktop and Android apps, and an app setting. #17: `6abe431` reduces idle stream
-refreshes. #21: `3bb41b3` sizes Alpine zram at startup only. #22: `8a01688` and `83fc13b` show live
-RAM and trim counters. #24: `5ae3d16` adds quick development checks;
-use full runs for final comparisons.
+**Progress:** #11: `0b6fabc` defers consumer fence waits; producer waits remain.
+#12: `4761233` adds a baseline; the separate parallel test kernel runs one lane
+per guest CPU for a multithreaded process. The invalidation in `2f8e66f` did not
+work, and its test could not fail; both are replaced. The current version passed
+8 four-CPU stress runs and 60 deliberate stub kills; earlier versions of it
+passed 34 and 420. `android/bench_threads.py` runs real programs on both
+kernels. With each at its best number of threads, the parallel kernel was 0.8x
+to 1.8x as fast when it ran second and 1.3x to 2.6x when it ran first (`pigz`
+gained most); a first run with other settings showed 1.6x to 2.8x. Open: whether
+programs with one thread get slower. They did within both runs, but not when
+comparing kernels that ran in the same position. Each entry into guest code
+makes more host calls than on the normal kernel, and lanes drop each other's
+mappings more than needed. Also open: why a stub once died by itself (not seen
+again), persistent disks, desktop and Android apps, and an app setting. #17:
+`6abe431` reduces idle stream refreshes. #21: `3bb41b3` sizes Alpine zram at
+startup only. #22: `8a01688` and `83fc13b` show live RAM and trim counters. #24:
+`5ae3d16` adds quick development checks; use full runs for final comparisons.
 
 ## Desktop usability and integration
 

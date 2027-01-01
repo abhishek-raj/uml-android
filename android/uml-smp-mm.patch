@@ -507,7 +507,15 @@
  	/*
 --- a/arch/um/os-Linux/skas/mem.c
 +++ b/arch/um/os-Linux/skas/mem.c
-@@ -105,10 +105,13 @@
+@@ -10,6 +10,7 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <init.h>
++#include <kern_util.h>
+ #include <as-layout.h>
+ #include <mm_id.h>
+ #include <os.h>
+@@ -105,10 +106,16 @@
  
  	if (using_seccomp) {
  		proc_data->restart_wait = 1;
@@ -519,15 +527,20 @@
  		if (n < 0) {
 +			if (uml_defer_fatal())
 +				goto broken;
++			/* Only this program lost its stub. */
++			if (n == -ESRCH)
++				fatal_sigsegv();
  			printk(UM_KERN_ERR "Registers -\n");
  			for (i = 0; i < MAX_REG_NR; i++)
  				printk(UM_KERN_ERR "\t%d\t0x%lx\n", i, syscall_regs[i]);
-@@ -117,11 +120,15 @@
+@@ -117,11 +124,17 @@
  		}
  
  		err = ptrace(PTRACE_CONT, pid, 0, 0);
 +		if (err && uml_defer_fatal())
 +			goto broken;
++		if (err && errno == ESRCH)
++			fatal_sigsegv();
  		if (err)
  			panic("Failed to continue stub, pid = %d, errno = %d\n",
  			      pid, errno);
@@ -538,7 +551,7 @@
  	}
  
  	/*
-@@ -144,6 +151,12 @@
+@@ -144,6 +157,12 @@
  		mm_idp->syscall_fd_num = 0;
  
  	return mm_idp->syscall_data_len;
@@ -553,7 +566,18 @@
  int syscall_stub_flush(struct mm_id *mm_idp)
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
-@@ -117,7 +117,8 @@
+@@ -103,7 +103,9 @@
+ 		if (err) {
+ 			printk(UM_KERN_ERR "%s : continue failed, errno = %d\n",
+ 			       __func__, errno);
+-			fatal_sigsegv();
++			if (!uml_defer_fatal())
++				fatal_sigsegv();
++			return;
+ 		}
+ 	}
+ 
+@@ -117,7 +119,8 @@
  		       -err);
  	printk(UM_KERN_ERR "%s : failed to wait for SIGTRAP, pid = %d, n = %d, errno = %d, status = 0x%x\n",
  	       __func__, pid, n, errno, status);
@@ -563,7 +587,7 @@
  }
  
  /*
-@@ -158,12 +159,27 @@
+@@ -158,12 +161,27 @@
  "    the polling when the peer keeps being slow. 0 disables polling.\n"
  "    Default: 10 (SECCOMP_SPIN_DEFAULT_US).\n\n");
  
@@ -593,7 +617,7 @@
  
  	do {
  		const char byte = 0;
-@@ -250,6 +266,8 @@
+@@ -250,6 +268,8 @@
  			 */
  			if (__READ_ONCE(mm_idp->pid) < 0)
  				goto out_kill;
@@ -602,7 +626,7 @@
  
  			/*
  			 * The expected value is the freshly observed one, not
-@@ -261,8 +279,11 @@
+@@ -261,8 +281,11 @@
  			 */
  			ret = syscall(__NR_futex, &data->futex,
  				      FUTEX_WAIT, futex_val,
@@ -616,7 +640,7 @@
  				printk(UM_KERN_ERR "%s : FUTEX_WAIT failed, errno = %d\n",
  				       __func__, errno);
  				goto out_kill;
-@@ -300,7 +321,7 @@
+@@ -300,7 +323,7 @@
  		goto out_kill;
  	}
  
@@ -625,7 +649,7 @@
  
  out_kill:
  	/*
-@@ -321,8 +342,9 @@
+@@ -321,8 +344,9 @@
  		       "%s : failed to wait for stub, pid = %d, errno = %d\n",
  		       __func__, mm_idp->pid, errno);
  	/* This is not true inside start_userspace */
@@ -636,7 +660,7 @@
  }
  
  extern unsigned long current_stub_stack(void);
-@@ -712,7 +734,10 @@
+@@ -712,7 +736,10 @@
  	}
  
  	if (using_seccomp) {
@@ -648,7 +672,7 @@
  	} else {
  		do {
  			CATCH_EINTR(n = waitpid(mm_id->pid, &status,
-@@ -831,8 +856,14 @@
+@@ -831,8 +858,14 @@
  	return syscall_stub_flush(mm_idp);
  }
  
@@ -663,7 +687,7 @@
  	int err, status, op;
  	siginfo_t si_local;
  	siginfo_t *si;
-@@ -842,14 +873,15 @@
+@@ -842,14 +875,15 @@
  	interrupt_end();
  
  	while (1) {
@@ -681,7 +705,7 @@
  
  		/*
  		 * When we are in time-travel mode, userspace can theoretically
-@@ -876,8 +908,6 @@
+@@ -876,8 +910,6 @@
  
  		time_travel_print_bc_msg();
  
@@ -690,7 +714,7 @@
  		/* A batch that was sent early, because it was full, failed. */
  		if (mm_id->syscall_data_len == -ENOMEM && evict_stub_maps(mm_id)) {
  			report_enomem();
-@@ -911,7 +941,7 @@
+@@ -911,7 +943,7 @@
  					report_enomem();
  					fatal_sigsegv();
  				}
@@ -699,7 +723,7 @@
  				continue;
  			}
  			mm_id->evict_tries = 0;
-@@ -944,7 +974,7 @@
+@@ -944,7 +976,7 @@
  
  			/* Fill in ORIG_RAX and extract fault information */
  			PT_SYSCALL_NR(regs->gp) = si->si_syscall;
@@ -708,7 +732,7 @@
  				mcontext_t *mcontext = (void *)&proc_data->sigstack[proc_data->mctx_offset];
  
  				GET_FAULTINFO_FROM_MC(regs->faultinfo, mcontext);
-@@ -957,7 +987,7 @@
+@@ -957,7 +989,7 @@
  			if (err == -ENOMEM) {
  				err = evict_stub_maps(mm_id);
  				if (!err) {
@@ -717,7 +741,21 @@
  					continue;
  				}
  			}
-@@ -1186,13 +1216,14 @@
+@@ -1176,6 +1208,13 @@
+ 					ptrace(PTRACE_GETSIGINFO, pid, 0,
+ 					       (struct siginfo *)&si_local);
+ 					si = &si_local;
++					/* relay_signal() takes the address from here. */
++					if (sig == SIGBUS) {
++						memset(&regs->faultinfo, 0,
++						       sizeof(regs->faultinfo));
++						FAULT_ADDRESS(regs->faultinfo) =
++							(unsigned long)si->si_addr;
++					}
+ 					break;
+ 				default:
+ 					si = NULL;
+@@ -1186,13 +1225,14 @@
  			}
  		}
  
