@@ -5,7 +5,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/r
 packages="phosh phoc squeekboard firefox mobile-config-firefox gnome-console doas dbus dbus-x11 eudev seatd linux-pam
     mesa-dri-gallium mesa-gles mesa-egl adwaita-icon-theme gsettings-desktop-schemas
     font-dejavu font-noto-devanagari font-noto-emoji tzdata
-    pulseaudio pulseaudio-alsa pulseaudio-utils alsa-utils"
+    pulseaudio pulseaudio-alsa pulseaudio-utils alsa-utils wl-clipboard"
 ready=/var/lib/uml-desktop
 
 say() { echo "uml-android: $*"; }
@@ -119,6 +119,30 @@ SEATD_VTBOUND=0 seatd -g video > /tmp/seatd.log 2>&1 &
 # Phosh's own file sets another size for the GPU's monitor.
 printf '[output:Virtual-1]\nscale = 1\n' > /run/phoc.ini
 
+if [ -c /dev/ttyS0 ]; then
+    chown user /dev/ttyS0
+    chmod 600 /dev/ttyS0
+fi
+cat > /run/clipboard <<'CLIP'
+exec 3<>/dev/ttyS0
+stty raw -echo <&3 || exit
+while IFS=' ' read -r id action content <&3; do
+    result=error
+    case "$action" in
+        put)
+            if [ -n "$content" ] && [ "${#content}" -le 2732 ] &&
+                printf '%s' "$content" | base64 -d | wl-copy --type 'text/plain;charset=utf-8' 3>&-; then
+                result=ok
+            fi ;;
+        get)
+            text=$(timeout 3 wl-paste --no-newline --type text 3>&- | head -c 2049 | base64 -w 0)
+            if [ "${#text}" -eq 2732 ] && [ "${text%=}" = "$text" ]; then result=large
+            elif [ -n "$text" ]; then result="text $text"; fi ;;
+    esac
+    printf '%s %s\n' "$id" "$result" >&3
+done
+CLIP
+
 cat > /run/session <<'E2'
 export XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd
 export XDG_CURRENT_DESKTOP=Phosh:GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=phosh
@@ -134,6 +158,7 @@ gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
 gsettings set mobi.phosh.shell app-filter-mode "[]"
 # D-Bus starts most apps, and it was running before there was a screen to tell them about.
 exec phoc -S -C /run/phoc.ini -E 'sh -c "dbus-update-activation-environment --all
+    sh /run/clipboard &
     squeekboard & exec /usr/libexec/phosh --unlocked"'
 E2
 (

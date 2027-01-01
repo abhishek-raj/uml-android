@@ -175,6 +175,10 @@ assets. It needs the tools listed above plus
   window has focus. Back and the phone's volume controls stay with Android.
   Mouse motion follows the scaled display, with left, right and middle buttons
   and horizontal and vertical scrolling. Losing focus releases held buttons.
+  **Copy** transfers up to 2 KiB of plain UTF-8 text in the chosen direction
+  between Android and Alpine's Wayland clipboard. Paste separately. Nothing is
+  synchronized in the background. The first boot after updating needs internet
+  to install `wl-clipboard` if it is missing.
 - **CPU waiting** appears with two or more virtual CPUs. **Standard** keeps
   the original behavior. **Sleep** skips optimistic spinning when threads of
   one guest process contend for its UML userspace lock. This may save CPU time

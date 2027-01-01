@@ -54,6 +54,11 @@ final class Guest {
     private volatile State state = State.STOPPED;
     private volatile String detail = "", error = "", notice = "";
     private volatile Uml uml;
+    private volatile ClipboardLink clipboard;
+
+    ClipboardLink clipboard() {
+        return clipboard;
+    }
     private volatile boolean mounted, booted, stopRequested;
     private volatile Thread worker;
     private long frame;
@@ -269,8 +274,15 @@ final class Guest {
                     gpu != null ? "uml_desktop=gpu" : "uml_desktop");
             else Collections.addAll(kernel, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data);
             if (gpu != null) kernel.add("virtio_uml.device=" + gpu.socket + ":16");
-            Uml guest = new Uml(context, image.dir, kernel, init,
-                    input[1], frameFd, signal, network[0], sound.guestEnd());
+            int[] keep = {input[1], frameFd, signal, network[0], sound.guestEnd()};
+            if (image.alpine()) {
+                clipboard = new ClipboardLink();
+                kernel.add("ssl0=fd:" + clipboard.guestEnd());
+                keep = Arrays.copyOf(keep, keep.length + 1);
+                keep[keep.length - 1] = clipboard.guestEnd();
+            }
+            Uml guest = new Uml(context, image.dir, kernel, init, keep);
+            if (clipboard != null) clipboard.started();
             sound.play();
             Native.close(input[1]);
             input[1] = -1;
@@ -324,6 +336,10 @@ final class Guest {
             if (passt > 0) try {
                 Os.kill(passt, OsConstants.SIGTERM);
             } catch (ErrnoException ignored) {}
+            if (clipboard != null) {
+                clipboard.close();
+                clipboard = null;
+            }
             if (gpu != null) gpu.stop();
             if (sound != null) sound.stop();
             if (network != null) for (int fd : network) if (fd >= 0) Native.close(fd);

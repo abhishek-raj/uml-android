@@ -1,6 +1,9 @@
 package dev.rajab.umlapp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -19,6 +22,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Toast;
 
 import java.io.IOException;
 
@@ -31,6 +35,8 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     private boolean keyboardUsed;
     private int mouseButtons;
     private float horizontal, vertical;
+    private boolean copying;
+    private int pendingCopy = -1;
     private final Guest.Listener listener = () -> runOnUiThread(() -> {
         if (guest.state() == Guest.State.STOPPED) finish();
     });
@@ -78,15 +84,16 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         String[] names = {"Back", "Home", "Recents", "Wake"};
         String[] keys = {"BACK", "HOME", "APP_SWITCH", "WAKEUP"};
         for (int i = 0; i < keys.length; i++) {
-            if (guest.selected().alpine() && keys[i].equals("APP_SWITCH")) continue;
             String key = keys[i];
             Button button = new Button(this);
-            button.setText(guest.selected().alpine() && key.equals("HOME") ? "Apps" : names[i]);
+            boolean clip = guest.selected().alpine() && key.equals("APP_SWITCH");
+            button.setText(clip ? "Copy" : guest.selected().alpine() && key.equals("HOME") ? "Apps" : names[i]);
             button.setAllCaps(false);
             button.setTextColor(0xff76e2c5);
             button.setBackgroundResource(android.R.drawable.list_selector_background);
             button.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
-            button.setOnClickListener(v -> guest.input(key));
+            if (clip) button.setOnClickListener(v -> chooseClipboard());
+            else button.setOnClickListener(v -> guest.input(key));
             bar.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         }
         root.addView(bar);
@@ -94,6 +101,46 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         guest.add(listener);
         // Android can recreate this screen after killing the app and its guest.
         if (guest.state() == Guest.State.STOPPED) finish();
+    }
+
+    private void chooseClipboard() {
+        if (copying || guest.state() != Guest.State.RUNNING) return;
+        new AlertDialog.Builder(this).setTitle("Copy text")
+                .setItems(new String[]{"Phone to Alpine", "Alpine to phone"},
+                        (d, which) -> pendingCopy = which)
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    @Override protected void onPause() {
+        pendingCopy = -1;
+        super.onPause();
+    }
+
+    private void copyText(boolean toGuest) {
+        ClipboardLink link = guest.clipboard();
+        if (link == null || copying || isFinishing()) return;
+        ClipboardManager manager = getSystemService(ClipboardManager.class);
+        ClipData clip = toGuest ? manager.getPrimaryClip() : null;
+        CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+        if (toGuest && (text == null || text.length() == 0)) {
+            Toast.makeText(this, "Copy some text on the phone first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        copying = true;
+        new Thread(() -> {
+            try {
+                String result = link.exchange(toGuest ? text.toString() : null);
+                runOnUiThread(() -> {
+                    if (guest.clipboard() != link || isDestroyed() || isFinishing() || !hasWindowFocus()) return;
+                    if (!toGuest) manager.setPrimaryClip(ClipData.newPlainText("Alpine", result));
+                    Toast.makeText(this, toGuest ? "Copied to Alpine" : "Copied to phone", Toast.LENGTH_SHORT).show();
+                });
+            } catch (IOException e) {
+                runOnUiThread(() -> Toast.makeText(this, e.getMessage(), Toast.LENGTH_SHORT).show());
+            } finally {
+                runOnUiThread(() -> copying = false);
+            }
+        }, "uml-clipboard").start();
     }
 
     // Virtual keyboards and Android's input command can omit the scan code.
@@ -157,6 +204,12 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) releaseInput();
+        // Android permits clipboard reads only after the chooser gives focus back.
+        if (focused && pendingCopy >= 0) {
+            int direction = pendingCopy;
+            pendingCopy = -1;
+            copyText(direction == 0);
+        }
     }
 
     private void releaseInput() {
