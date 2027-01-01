@@ -161,9 +161,14 @@ assets. It needs the tools listed above plus
   is not removed after import.
 - **Start** runs Android as a foreground service, so it continues while the app
   is minimized. **Stop** saves `/data` before halting.
-- **Memory limit** is the most RAM the guest can use. **Automatic** picks 1 to 3 GB at
-  each start. It goes above 1 GB only if that is at most a quarter of the phone's
-  RAM and half of what is available.
+- **Memory limit** sets the guest RAM ceiling. **Automatic** picks 1 to 3 GiB at
+  each start. Its baseline is a quarter of total RAM or half of available memory,
+  whichever is smaller, with a 1 GiB floor. With reclaim on and no low-memory
+  warning, it can allow up to a third of RAM if available memory leaves at least
+  768 MiB or Android's low-memory threshold plus 384 MiB, whichever is larger.
+  The launcher samples the guest RAM file's allocated blocks and Linux's
+  available memory every three seconds while visible. Backing is not total
+  app memory and can include swapped pages. GPU buffers are separate.
 - **Reclaim unused RAM** (on by default) lets the guest return free blocks of
   at least 64 KiB to Android. Linux isolates the blocks from its allocator
   before UML removes the backing from the RAM file. They can be allocated again

@@ -68,10 +68,15 @@ final class Settings {
         return info;
     }
 
-    /** A quarter of the phone's memory, but no more than half of what is available. */
+    /** Leave Android at least its low-memory threshold and a safety margin. */
     int automaticMemory() {
         ActivityManager.MemoryInfo phone = phone();
         long limit = Math.min(phone.totalMem / 4, phone.availMem / 2) >> 20;
+        if (reclaim() && !phone.lowMemory) {
+            long reserve = Math.max(768L << 20, phone.threshold + (384L << 20));
+            long headroom = Math.min(phone.totalMem / 3, phone.availMem - reserve) >> 20;
+            limit = Math.max(limit, headroom);
+        }
         int best = 1024;
         for (int size : MEMORY) if (size > best && size <= limit) best = size;
         return best;

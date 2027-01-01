@@ -34,6 +34,9 @@ public final class MainActivity extends Activity {
     private LinearLayout controls;
     private Button resolution, encoder, video, browser, reclaim;
     private TextView address;
+    private TextView usage;
+    private boolean visible, readingMemory;
+    private final Runnable sampleMemory = this::sampleMemory;
     private static final int BACKGROUND = 0xff0d121b, PANEL = 0xff192231,
             INK = 0xfff2f6ff, MUTED = 0xffa7b8ce, ACCENT = 0xff76e2c5, RED = 0xffffa9a5;
     private Button version, main, install, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
@@ -125,6 +128,7 @@ public final class MainActivity extends Activity {
         title.setText("UML Android");
         LinearLayout hero = section(root, "VIRTUAL MACHINE");
         status = text(hero, 21, ACCENT);
+        usage = text(hero, 14, MUTED);
         version = button(hero, "", v -> chooseVersion());
         style(version, PANEL, MUTED);
         warning = text(hero, 14, 0xffffcf8a);
@@ -178,13 +182,37 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        visible = true;
         guest.add(listener);
         refresh();
     }
 
     @Override protected void onStop() {
+        visible = false;
+        usage.removeCallbacks(sampleMemory);
         guest.remove(listener);
         super.onStop();
+    }
+
+    private void sampleMemory() {
+        if (!visible || readingMemory || guest.state() != Guest.State.RUNNING) return;
+        readingMemory = true;
+        new Thread(() -> {
+            String value;
+            try {
+                value = guest.memoryStatus();
+            } catch (java.io.IOException e) {
+                value = null;
+            }
+            String sample = value;
+            runOnUiThread(() -> {
+                readingMemory = false;
+                if (!visible || guest.state() != Guest.State.RUNNING) return;
+                usage.setText(sample);
+                usage.setVisibility(sample == null ? View.GONE : View.VISIBLE);
+                usage.postDelayed(sampleMemory, 3000);
+            });
+        }, "uml-ram").start();
     }
 
     private void startVideo(boolean interactive) {
@@ -203,6 +231,9 @@ public final class MainActivity extends Activity {
         Guest.State state = guest.state();
         boolean stopped = state == Guest.State.STOPPED;
         status.setText(describe(guest));
+        usage.removeCallbacks(sampleMemory);
+        if (state == Guest.State.RUNNING) sampleMemory();
+        else usage.setVisibility(View.GONE);
         String text = !guest.error().isEmpty() ? guest.error()
                 : !guest.notice().isEmpty() ? guest.notice() : childLimit();
         warning.setText(text);

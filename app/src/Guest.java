@@ -56,6 +56,7 @@ final class Guest {
     private volatile State state = State.STOPPED;
     private volatile String detail = "", error = "", notice = "";
     private volatile Uml uml;
+    private int memoryLimit;
     private volatile ClipboardLink clipboard;
 
     ClipboardLink clipboard() {
@@ -259,6 +260,7 @@ final class Guest {
                 init.add("androidboot.redroid_net_dns" + (i + 1) + "=" + dns.get(i));
             if (gpu != null) init.add("androidboot.redroid_gpu_node=/dev/dri/renderD128");
             int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
+            memoryLimit = memory;
             Log.i(TAG, image.release + ": using " + memory + " MB and "
                     + settings.cores() + " cores, graphics " + graphics + ", " + size);
             if (image.alpine()) {
@@ -552,6 +554,23 @@ final class Guest {
 
     VideoStream stream() {
         return stream;
+    }
+
+    String memoryStatus() throws IOException {
+        Uml running = uml;
+        if (running == null || state != State.RUNNING) return null;
+        String[] values = Native.mconsole(image.dir + "/run/android/mconsole", "proc uml_ram")
+                .trim().split("\\s+");
+        if (running != uml || state != State.RUNNING || values.length != 4) return null;
+        try {
+            // The memfd length also includes UML's reserved address gap, not usable RAM.
+            return (Long.parseLong(values[0]) / 1024) + " MiB backed / " +
+                    memoryLimit + " MiB limit\n" +
+                    (Long.parseLong(values[2]) / 1024) + " MiB available in guest  ·  Reclaim " +
+                    (values[3].equals("1") ? "on" : "off");
+        } catch (NumberFormatException e) {
+            throw new IOException("Invalid memory counters", e);
+        }
     }
 
     synchronized void startStream(boolean interactive) throws IOException {
