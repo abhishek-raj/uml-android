@@ -59,8 +59,21 @@ for option in "$@"; do
     case $option in
         dns=*) echo "nameserver ${option#dns=}" >> /etc/resolv.conf ;;
         zone=*) zone=${option#zone=} ;;
+        zram=256|zram=384|zram=512) zram=${option#zram=} ;;
     esac
 done
+
+# This is the guest's in-memory block device, never a host file or swap partition.
+if [ -n "$zram" ]; then
+    if [ -b /dev/zram0 ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ] &&
+        echo lz4 > /sys/block/zram0/comp_algorithm &&
+        echo "$((zram * 1048576))" > /sys/block/zram0/disksize &&
+        mkswap /dev/zram0 >/dev/null && swapon /dev/zram0; then
+        say "zram $zram MiB ready"
+    else
+        say "zram unavailable"
+    fi
+fi
 
 # Also adds what a newer version of the app needs. Compare words, not line breaks.
 # shellcheck disable=SC2086

@@ -183,6 +183,12 @@ assets. It needs the tools listed above plus
   This does not change the boot-time ceiling. A busy guest can still use its
   full limit. Disable it to compare page-fault costs. Termux launches opt in
   with `UML_RECLAIM=1`.
+- **Compressed swap** (Alpine only, off by default) creates a guest LZ4 zram
+  swap device at startup. Its logical size is one quarter of the guest limit,
+  capped at 512 MiB. It uses guest RAM as pages are compressed, not a swap file
+  on the phone. It may prevent an out-of-memory kill for compressible workloads
+  but costs CPU time and doesn't increase the guest RAM limit. The launcher
+  shows logical swap usage, not the compressed size.
 - **CPU cores** sets one to four virtual CPUs. The default is two. Threads of the
   same guest app still take turns, so more cores only help when several apps or
   services are busy.
@@ -596,6 +602,8 @@ path containing another matching kernel and stub to test those instead.
   in the outer one, so this is an experiment and not a way to run Android. Long
   checks such as `--clock` can run out of time. It works on phones, which have 39-bit
   addresses, but the inner guest hangs on a host with 48-bit ones.
+- `bash probe.sh --zram`: swaps stamped pages into a small guest-only zram
+  device, checks compression and verifies the page contents on swap-in.
 - `bash probe.sh --reclaim`: measures allocated blocks in the host's UML RAM
   memfd as the guest fills, frees and refills a working set. Checks live pages
   on both sides and zero-fill on reuse. This isn't total app RSS.

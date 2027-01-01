@@ -84,7 +84,7 @@ if [[ ${1:-} == --reclaim ]]; then
 fi
 if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
-    --jit|--clock|--ashmem|--bpf|--uffd|--maps) args=(-- "$1") ;;
+    --jit|--clock|--ashmem|--bpf|--uffd|--maps|--zram) args=(-- "$1") ;;
 esac
 if [[ ${1:-} == --bench ]]; then
     echo "Native Termux:"
@@ -121,6 +121,7 @@ if [[ ${1:-} == --uffd ]]; then grep -q 'probe: userfaultfd PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
 if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi
 if [[ ${1:-} == --reclaim ]]; then grep -q 'probe: reclaim PASS' boot.log; fi
+if [[ ${1:-} == --zram ]]; then grep -q 'probe: zram PASS' boot.log; fi
 if [[ ${1:-} == --disk ]]; then grep -q 'probe: ext4 PASS' boot.log; fi
 if [[ ${1:-} == --gpu ]]; then
     # Without a connection the helper never exits, so look at the guest first.

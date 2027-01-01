@@ -268,6 +268,7 @@ final class Guest {
                 init.clear();
                 for (String server : dns) init.add("dns=" + server);
                 init.add("zone=" + TimeZone.getDefault().getID());
+                if (settings.compressedSwap()) init.add("zram=" + Math.min(512, memory / 4));
             }
             List<String> kernel = new ArrayList<>(Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
                     "uml_reclaim=" + (settings.reclaim() ? 1 : 0),
@@ -386,6 +387,10 @@ final class Guest {
 
     private void watch(String line, long started) {
         if (line.contains("uml-reclaim:")) Log.i(TAG, line);
+        if (line.startsWith("uml-android: zram ")) {
+            Log.i(TAG, line);
+            if (line.endsWith("unavailable")) notice = "Compressed swap unavailable; continuing without it.";
+        }
         if (!line.startsWith("uml-android: ")) return;
         String event = line.substring(13).trim();
         if (event.startsWith("persistent /data mounted")) {
@@ -579,6 +584,9 @@ final class Guest {
             if (values.length >= 6 && Long.parseLong(values[4]) > 0)
                 usage += "\nCache trims: " + values[4] + "  ·  " + (Long.parseLong(values[5]) / 1024)
                         + " MiB freed in guest since boot";
+            if (values.length >= 8 && Long.parseLong(values[7]) > 0)
+                usage += "\nSwap: " + (Long.parseLong(values[6]) / 1024) + " / "
+                        + ((Long.parseLong(values[7]) + 1023) / 1024) + " MiB";
             return usage;
         } catch (NumberFormatException e) {
             throw new IOException("Invalid memory counters", e);

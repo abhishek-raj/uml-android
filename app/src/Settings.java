@@ -103,6 +103,14 @@ final class Settings {
         saved.edit().putBoolean("reclaim", enabled).apply();
     }
 
+    boolean compressedSwap() {
+        return alpine && saved.getBoolean("compressed_swap", false);
+    }
+
+    void setCompressedSwap(boolean enabled) {
+        saved.edit().putBoolean("compressed_swap", enabled).apply();
+    }
+
     int cores() {
         return saved.getInt("cores", 2);
     }

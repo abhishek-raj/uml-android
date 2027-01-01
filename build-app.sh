@@ -10,7 +10,7 @@ rm -rf "$out"/{classes,dex,apk,guest}
 mkdir -p "$out"/{classes,dex,guest,setup} "$out"/apk/{assets/guest,lib/arm64-v8a} "$out"/check/dev
 lib=$out/apk/lib/arm64-v8a
 
-for option in USERFAULTFD BPF_JIT PAGE_REPORTING; do
+for option in USERFAULTFD BPF_JIT PAGE_REPORTING ZRAM ZRAM_BACKEND_LZ4; do
     grep -qx "CONFIG_${option}=y" build/binder/kernel.config || {
         echo "Rebuild the UML kernel with bash build-kernel.sh for Android 16 ($option)." >&2
         exit 1

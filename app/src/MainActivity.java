@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private Settings settings;
     private TextView status, warning, output;
     private LinearLayout controls;
-    private Button resolution, encoder, video, browser, reclaim, trim;
+    private Button resolution, encoder, video, browser, reclaim, trim, swap;
     private TextView address;
     private TextView usage;
     private boolean visible, readingMemory;
@@ -165,6 +165,9 @@ public final class MainActivity extends Activity {
         reclaim = button(hardware, "", v -> choose("Return unused RAM to the phone",
                 new String[]{"On: release free blocks and reuse them on demand", "Off: keep allocated memory until shutdown"},
                 settings.reclaim() ? 0 : 1, i -> settings.setReclaim(i == 0)));
+        swap = button(hardware, "", v -> choose("Compressed swap in Alpine",
+                new String[]{"Off", "LZ4: use some guest RAM to compress inactive pages. Costs CPU time."},
+                settings.compressedSwap() ? 1 : 0, i -> settings.setCompressedSwap(i == 1)));
         cores = button(hardware, "", v -> chooseCores());
         waiting = button(hardware, "", v -> chooseWaiting());
         graphics = button(hardware, "", v -> chooseGraphics());
@@ -269,6 +272,8 @@ public final class MainActivity extends Activity {
         trim.setVisibility(state == Guest.State.RUNNING && settings.reclaim() ? View.VISIBLE : View.GONE);
         memory.setText("Memory limit: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
         reclaim.setText("Reclaim unused RAM: " + (settings.reclaim() ? "On" : "Off"));
+        swap.setVisibility(image.alpine() ? View.VISIBLE : View.GONE);
+        swap.setText("Compressed swap: " + (settings.compressedSwap() ? "LZ4" : "Off"));
         cores.setText("CPU cores: " + settings.cores());
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
         waiting.setVisibility(settings.cores() > 1 ? View.VISIBLE : View.GONE);

@@ -472,6 +472,41 @@ static int probe_truncate(void) {
     return bad;
 }
 
+/* This initramfs has no disks attached. Exercise compressed swap and swap-in
+ * directly, without allocating enough memory to trigger an OOM. */
+static int probe_zram(void) {
+    enum { PAGES = 2048, BYTES = PAGES * 4096 };
+    if (mkdir("/sys", 0755) || mount("sysfs", "/sys", "sysfs", 0, NULL)) return 1;
+    int size = open("/sys/block/zram0/disksize", O_WRONLY);
+    if (size < 0 || write(size, "16M", 3) != 3) return 1;
+    close(size);
+    int fd = open("/dev/zram0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 1;
+    uint32_t header[1024] = {0};
+    header[256] = 1; /* Linux swap header version and last page. */
+    header[257] = 4095;
+    memcpy((char *)header + 4096 - 10, "SWAPSPACE2", 10);
+    if (write(fd, header, sizeof(header)) != sizeof(header) || fsync(fd)) return 1;
+    close(fd);
+    if (syscall(SYS_swapon, "/dev/zram0", 0)) return 1;
+    char *p = mmap(NULL, BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 1;
+    fill(p, 0, PAGES, 9);
+    if (madvise(p, BYTES, MADV_PAGEOUT)) return 1;
+    struct sysinfo info;
+    if (sysinfo(&info) || info.totalswap <= info.freeswap) return 1;
+    FILE *stats = fopen("/sys/block/zram0/mm_stat", "r");
+    unsigned long original, compressed, used;
+    if (!stats || fscanf(stats, "%lu %lu %lu", &original, &compressed, &used) != 3) return 1;
+    fclose(stats);
+    printf("probe: zram %lu KiB stored in %lu KiB (%lu KiB compressed)\n",
+           original / 1024, used / 1024, compressed / 1024);
+    if (!compressed || used >= original) return 1;
+    int bad = verify("swap-in", p, 0, PAGES, 0, 9);
+    munmap(p, BYTES);
+    return bad || syscall(SYS_swapoff, "/dev/zram0");
+}
+
 static int observed(int fd, char step) {
     struct pollfd ready = {fd, POLLIN, 0};
     char line[8];
@@ -674,6 +709,8 @@ int main(int argc, char **argv) {
             printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--reclaim"))
             printf("probe: reclaim %s\n", probe_reclaim() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--zram"))
+            printf("probe: zram %s\n", probe_zram() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--memory")) {
             mkdir("/proc", 0555);
             mount("proc", "/proc", "proc", 0, NULL);

@@ -23,14 +23,18 @@ static atomic_long_t trimmed = ATOMIC_LONG_INIT(0);
 static int show_memory(struct seq_file *out, void *unused)
 {
 	struct uml_stat st;
+	struct sysinfo swap = {};
 	unsigned long long offset;
 	int fd = phys_mapping(0, &offset);
 
 	if (fd < 0 || os_stat_fd(fd, &st))
 		return -EIO;
-	seq_printf(out, "%llu %llu %ld %d %ld %ld\n", st.ust_blocks / 2, st.ust_size >> 10,
+	si_swapinfo(&swap);
+	seq_printf(out, "%llu %llu %ld %d %ld %ld %lu %lu\n", st.ust_blocks / 2, st.ust_size >> 10,
 		   si_mem_available() * (PAGE_SIZE / 1024L), active && !READ_ONCE(failed),
-		   atomic_long_read(&trims), atomic_long_read(&trimmed));
+		   atomic_long_read(&trims), atomic_long_read(&trimmed),
+		   (swap.totalswap - swap.freeswap) * (PAGE_SIZE / 1024),
+		   swap.totalswap * (PAGE_SIZE / 1024));
 	return 0;
 }
 
