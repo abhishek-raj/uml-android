@@ -36,6 +36,10 @@ if ! grep -aq 'uml_size=' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for selectable resolutions." >&2
     exit 1
 fi
+if ! grep -aq 'UML keyboard' build/binder/libvmlinux.so; then
+    echo "Rebuild the UML kernel with bash build-kernel.sh for Alpine keyboard input." >&2
+    exit 1
+fi
 if ! grep -aq 'uml_audio_fd=' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for sound." >&2
     exit 1

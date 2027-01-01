@@ -8,6 +8,8 @@ import android.media.AudioManager;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -26,6 +28,7 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     private Settings.Resolution size;
     private Thread renderer;
     private int pointer = -1;
+    private boolean keyboardUsed;
     private final Guest.Listener listener = () -> runOnUiThread(() -> {
         if (guest.state() == Guest.State.STOPPED) finish();
     });
@@ -87,6 +90,73 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         if (guest.state() == Guest.State.STOPPED) finish();
     }
 
+    // Virtual keyboards and Android's input command can omit the scan code.
+    private static int scanCode(KeyEvent event) {
+        if (event.getScanCode() != 0) return event.getScanCode();
+        int key = event.getKeyCode();
+        if (key >= KeyEvent.KEYCODE_A && key <= KeyEvent.KEYCODE_Z)
+            return LETTERS[key - KeyEvent.KEYCODE_A];
+        if (key >= KeyEvent.KEYCODE_1 && key <= KeyEvent.KEYCODE_9)
+            return 2 + key - KeyEvent.KEYCODE_1;
+        switch (key) {
+            case KeyEvent.KEYCODE_0: return 11;
+            case KeyEvent.KEYCODE_ENTER: return 28;
+            case KeyEvent.KEYCODE_DEL: return 14;
+            case KeyEvent.KEYCODE_SPACE: return 57;
+            case KeyEvent.KEYCODE_TAB: return 15;
+            case KeyEvent.KEYCODE_ESCAPE: return 1;
+            case KeyEvent.KEYCODE_SHIFT_LEFT: return 42;
+            case KeyEvent.KEYCODE_SHIFT_RIGHT: return 54;
+            case KeyEvent.KEYCODE_CTRL_LEFT: return 29;
+            case KeyEvent.KEYCODE_CTRL_RIGHT: return 97;
+            case KeyEvent.KEYCODE_ALT_LEFT: return 56;
+            case KeyEvent.KEYCODE_ALT_RIGHT: return 100;
+            case KeyEvent.KEYCODE_DPAD_UP: return 103;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 108;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 105;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 106;
+            default: return 0;
+        }
+    }
+
+    private static final int[] LETTERS = {30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+            49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44};
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (guest != null && guest.selected().alpine() && event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                && guest.state() == Guest.State.RUNNING && event.getAction() != KeyEvent.ACTION_MULTIPLE) {
+            int code = scanCode(event);
+            int key = event.getKeyCode();
+            // Physical Android keyboards already report Linux evdev scan codes.
+            if (code >= 1 && code <= 127 && key != KeyEvent.KEYCODE_BACK && key != KeyEvent.KEYCODE_HOME
+                    && key != KeyEvent.KEYCODE_POWER && key != KeyEvent.KEYCODE_VOLUME_UP
+                    && key != KeyEvent.KEYCODE_VOLUME_DOWN && key != KeyEvent.KEYCODE_VOLUME_MUTE) {
+                boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+                if (event.getScanCode() == 0 && !KeyEvent.isModifierKey(key)) {
+                    // Samsung can send an extra synthetic down after a complete key pair.
+                    if (!down && !event.isCanceled()) {
+                        guest.input("key " + code + " 1");
+                        guest.input("key " + code + " 0");
+                    }
+                } else if (!down || event.getRepeatCount() == 0) {
+                    keyboardUsed = true;
+                    guest.input("key " + code + (down ? " 1" : " 0"));
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused && keyboardUsed) {
+            guest.input("cancel");
+            keyboardUsed = false;
+            pointer = -1;
+        }
+    }
+
     private boolean touch(View v, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) pointer = event.getPointerId(0);
@@ -130,7 +200,8 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         renderer.interrupt();
         guest.wakeRenderer();
         // Don't leave the guest holding a finger down.
-        if (pointer != -1) guest.input("cancel");
+        if (pointer != -1 || keyboardUsed) guest.input("cancel");
+        keyboardUsed = false;
         pointer = -1;
         // The surface must not be used after this returns.
         boolean interrupted = false;

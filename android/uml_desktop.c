@@ -231,6 +231,16 @@ static int __init monitor_init(struct device *parent)
 /* Touchscreen */
 
 static struct input_dev *touch;
+static struct input_dev *keyboard;
+
+static void release_keys(void)
+{
+	unsigned int code;
+
+	for_each_set_bit(code, keyboard->key, KEY_CNT)
+		input_report_key(keyboard, code, 0);
+	input_sync(keyboard);
+}
 
 static void key(unsigned int code)
 {
@@ -247,8 +257,20 @@ static void touch_event(const char *event)
 	int x = 0, y = 0;
 	bool press;
 
-	if (sscanf(event, "%11s %d %d", kind, &x, &y) < 1)
+	int fields = sscanf(event, "%11s %d %d", kind, &x, &y);
+
+	if (fields < 1)
 		return;
+	if (!strcmp(kind, "key")) {
+		if (fields == 3 && x >= KEY_ESC && x <= KEY_COMPOSE && (y == 0 || y == 1)) {
+			input_report_key(keyboard, x, y);
+			input_sync(keyboard);
+		}
+		return;
+	}
+	/* A full host queue substitutes cancel for the last event, even a key-up. */
+	if (!strcmp(kind, "cancel"))
+		release_keys();
 	press = !strcmp(kind, "down");
 	if (press || !strcmp(kind, "move")) {
 		if (!press && !down)
@@ -300,6 +322,18 @@ static void touch_wake(void)
 static int __init touch_init(struct device *parent)
 {
 	int err;
+	int code;
+
+	keyboard = devm_input_allocate_device(parent);
+	if (!keyboard)
+		return -ENOMEM;
+	keyboard->name = "UML keyboard";
+	keyboard->id.bustype = BUS_VIRTUAL;
+	for (code = KEY_ESC; code <= KEY_COMPOSE; code++)
+		input_set_capability(keyboard, EV_KEY, code);
+	err = input_register_device(keyboard);
+	if (err)
+		return err;
 
 	touch = devm_input_allocate_device(parent);
 	if (!touch)

@@ -3,6 +3,8 @@
 #include <fcntl.h>
 #include <linux/android/binder.h>
 #include <linux/bpf.h>
+#include <linux/input.h>
+#include <poll.h>
 #include <linux/userfaultfd.h>
 #include <sched.h>
 #include <signal.h>
@@ -247,6 +249,37 @@ static int probe_input(void) {
         }
     }
     close(fd);
+    return 0;
+}
+
+static int probe_keyboard(void) {
+    int keyboard = -1, touch = -1;
+    for (int i = 0; i < 16; ++i) {
+        char path[64], name[64] = {};
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        ioctl(fd, EVIOCGNAME(sizeof(name)), name);
+        if (!strcmp(name, "UML keyboard")) keyboard = fd;
+        else if (!strcmp(name, "UML touchscreen")) touch = fd;
+        else close(fd);
+    }
+    struct input_absinfo x, y;
+    if (keyboard < 0 || touch < 0 || ioctl(touch, EVIOCGABS(ABS_MT_POSITION_X), &x) ||
+        ioctl(touch, EVIOCGABS(ABS_MT_POSITION_Y), &y) || x.maximum != 1279 || y.maximum != 719)
+        return 1;
+    printf("probe: keyboard ready\n");
+    struct pollfd p = {keyboard, POLLIN, 0};
+    const int codes[] = {KEY_LEFTSHIFT, KEY_A, KEY_A, KEY_LEFTSHIFT};
+    for (int i = 0; i < 4;) {
+        struct input_event event;
+        if (poll(&p, 1, 2000) != 1 || read(keyboard, &event, sizeof(event)) != sizeof(event)) return 1;
+        if (event.type != EV_KEY) continue;
+        if (event.code != codes[i] || event.value != (i < 2)) return 1;
+        ++i;
+    }
+    close(keyboard);
+    close(touch);
     return 0;
 }
 
@@ -606,6 +639,8 @@ int main(int argc, char **argv) {
         }
         if (argc >= 2 && !strcmp(argv[1], "--events"))
             printf("probe: events %s\n", probe_events() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--keyboard"))
+            printf("probe: keyboard %s\n", probe_keyboard() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bench")) {
             struct sysinfo s;
             if (!sysinfo(&s))

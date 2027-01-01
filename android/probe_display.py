@@ -60,6 +60,36 @@ def check_events(command):
     print("probe: event readback PASS")
 
 
+def check_keyboard(command):
+    fd = create_fd()
+    ready = os.eventfd(0, os.EFD_NONBLOCK)
+    host, guest = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    size = HEADER + 3 * 1280 * 720 * 4
+    os.ftruncate(fd, size)
+    i = command.index("--")
+    command[i:i] = ["uml_desktop", "uml_size=1280x720", f"uml_display_fd={fd}",
+                    f"uml_ready_fd={ready}", f"uml_input_fd={guest.fileno()}"]
+    with host, guest, mmap.mmap(fd, size) as memory, subprocess.Popen(
+            command, pass_fds=(fd, ready, guest.fileno()), stdout=subprocess.PIPE) as process:
+        for line in process.stdout:
+            print(line.decode(errors="replace").rstrip())
+            if line.startswith(b"probe: keyboard ready"):
+                # Losing focus must release the held modifier, not just a touch.
+                keys = [b"key 42 1", b"key 30 1", b"key 30 0", b"cancel"]
+                for index, text in enumerate(keys):
+                    struct.pack_into("56s", memory, 72 + index * 56, text)
+                struct.pack_into("=I", memory, 64, len(keys))
+                host.sendall(b"i")
+        if process.wait():
+            raise SystemExit("Keyboard probe failed")
+    os.close(ready)
+    os.close(fd)
+
+
+if sys.argv[-1] == "--keyboard":
+    check_keyboard(sys.argv[1:])
+    sys.exit()
+
 if sys.argv[-1] == "--events":
     check_events(sys.argv[1:])
     sys.exit()

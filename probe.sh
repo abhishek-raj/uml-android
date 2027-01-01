@@ -35,7 +35,7 @@ initrd=$work/init.cpio
 memory=128M
 limit=45
 launcher=()
-if [[ ${1:-} == --shm || ${1:-} == --events ]]; then
+if [[ ${1:-} == --shm || ${1:-} == --events || ${1:-} == --keyboard ]]; then
     args=(-- "$1")
     launcher=(python3 -B ../android/probe_display.py)
 fi
@@ -94,6 +94,7 @@ if [[ ${1:-} == --shm ]]; then
     grep -q 'probe: input PASS' boot.log
 fi
 if [[ ${1:-} == --events ]]; then grep -q 'probe: events PASS' boot.log; fi
+if [[ ${1:-} == --keyboard ]]; then grep -q 'probe: keyboard PASS' boot.log; fi
 if [[ ${1:-} == --jit ]]; then grep -q 'probe: JIT PASS' boot.log; fi
 if [[ ${1:-} == --ashmem ]]; then grep -q 'probe: ashmem PASS' boot.log; fi
 if [[ ${1:-} == --bpf ]]; then grep -q 'probe: BPF PASS' boot.log; fi
