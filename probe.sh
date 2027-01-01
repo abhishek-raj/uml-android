@@ -84,6 +84,7 @@ if [[ ${1:-} == --reclaim ]]; then
 fi
 if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
+    --threads) UML_CPUS=${UML_CPUS:-2}; args=(-- "$1") ;;
     --jit|--clock|--ashmem|--bpf|--uffd|--maps|--zram) args=(-- "$1") ;;
 esac
 if [[ ${1:-} == --bench ]]; then
@@ -107,6 +108,7 @@ timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "u
     "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
 grep -q 'probe: Binder PASS' boot.log
+if [[ ${1:-} == --threads ]]; then grep -q 'probe: threads PASS' boot.log; fi
 if [[ ${1:-} == --root-disk ]]; then grep -q 'Mounted root (ext4 filesystem)' boot.log; fi
 if [[ ${1:-} == --shm ]]; then
     grep -q 'probe: display PASS' boot.log

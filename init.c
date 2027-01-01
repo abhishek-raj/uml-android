@@ -5,6 +5,8 @@
 #include <linux/bpf.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <linux/userfaultfd.h>
 #include <sched.h>
 #include <signal.h>
@@ -29,6 +31,74 @@ static long long now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+struct cpu_worker {
+    int cpu;
+    atomic_uint *ready;
+    uint64_t result;
+    long long elapsed;
+};
+
+static void *compute(void *opaque) {
+    struct cpu_worker *worker = opaque;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(worker->cpu, &set);
+    if (sched_setaffinity(0, sizeof(set), &set)) {
+        atomic_fetch_or(worker->ready, 4);
+        return NULL;
+    }
+    atomic_fetch_or(worker->ready, 1u << worker->cpu);
+    while (atomic_load(worker->ready) < 3) sched_yield();
+    long long start = now_ns();
+    uint64_t x = 1;
+    for (int i = 0; i < 80000000; ++i) x = x * 6364136223846793005ULL + 1;
+    worker->result = x;
+    worker->elapsed = now_ns() - start;
+    return NULL;
+}
+
+static int probe_pair(long long single, uint64_t expected, int processes) {
+    struct pair {
+        atomic_uint ready;
+        struct cpu_worker workers[2];
+    };
+    struct pair *p = mmap(NULL, sizeof(*p), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 1;
+    atomic_init(&p->ready, 0);
+    for (int i = 0; i < 2; ++i)
+        p->workers[i] = (struct cpu_worker){.cpu = i, .ready = &p->ready};
+    pthread_t thread;
+    pid_t child = -1;
+    if (processes) {
+        child = fork();
+        if (child < 0) return 1;
+        if (!child) {
+            compute(&p->workers[1]);
+            _exit(0);
+        }
+    } else if (pthread_create(&thread, NULL, compute, &p->workers[1])) return 1;
+    long long start = now_ns();
+    compute(&p->workers[0]);
+    if (processes) {
+        int status;
+        if (waitpid(child, &status, 0) != child || status) return 1;
+    } else if (pthread_join(thread, NULL)) return 1;
+    long long elapsed = now_ns() - start;
+    if (atomic_load(&p->ready) != 3 || p->workers[0].result != expected ||
+        p->workers[1].result != expected) return 1;
+    printf("probe: one worker %lld ms, two %s %lld ms, throughput %.2fx\n",
+           single / 1000000, processes ? "processes" : "threads", elapsed / 1000000, 2.0 * single / elapsed);
+    return munmap(p, sizeof(*p));
+}
+
+static int probe_threads(void) {
+    atomic_uint ready = 3;
+    struct cpu_worker single = {.cpu = 0, .ready = &ready};
+    compute(&single);
+    if (!single.elapsed) return 1;
+    return probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0);
 }
 
 static void benchmark(void) {
@@ -693,6 +763,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/hwbinder");
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--threads"))
+            printf("probe: threads %s\n", probe_threads() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--uffd"))
             printf("probe: userfaultfd %s\n", probe_uffd() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--maps"))
