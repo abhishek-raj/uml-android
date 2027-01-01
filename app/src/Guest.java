@@ -9,6 +9,7 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.util.Log;
 import android.view.Surface;
 import android.widget.Toast;
@@ -625,6 +626,7 @@ final class Guest {
         if (active.interactive()) input("cancel");
         stream = null;
         active.close();
+        wakeRenderer();
         for (Listener listener : listeners) listener.changed();
     }
 
@@ -640,26 +642,40 @@ final class Guest {
 
     void streamFrames(VideoStream video, long session, DataOutputStream out) throws IOException, InterruptedException {
         Settings.Resolution size;
+        ParcelFileDescriptor events;
         synchronized (frameLock) {
             if (stream != video || session != generation || rendering) return;
+            events = ParcelFileDescriptor.fromFd(signal);
             rendering = true;
             size = frameSize;
         }
-        try (VideoEncoder encoder = new VideoEncoder(size)) {
+        try (ParcelFileDescriptor ready = events; VideoEncoder encoder = new VideoEncoder(size)) {
+            StructPollfd event = new StructPollfd();
+            event.fd = ready.getFileDescriptor();
+            event.events = (short) OsConstants.POLLIN;
+            StructPollfd[] poll = {event};
             long display = 0;
+            long refreshAt = 0;
             try {
                 while (stream == video && state == State.RUNNING) {
                     long tick = SystemClock.elapsedRealtime();
                     synchronized (frameLock) {
                         if (session != generation || video != stream) return;
                         if (display == 0) display = Native.openDisplay(encoder.surface, buffers, true);
-                        if (display == 0 || !Native.drawDisplay(display, frame, true))
+                        // Keep an idle connection alive without encoding 30 identical frames/s.
+                        boolean refresh = tick >= refreshAt;
+                        if (display == 0 || !Native.drawDisplay(display, frame, refresh))
                             throw new IOException("Cannot draw to the video surface.");
+                        if (refresh) refreshAt = tick + 1000;
                     }
                     while (video == stream && encoder.drain(out, 1000, video.interactive())) {}
                     long delay = tick + 33 - SystemClock.elapsedRealtime();
                     if (delay > 0) Thread.sleep(delay);
+                    // Wake on new content; periodically drain delayed codec output even when idle.
+                    if (video == stream && Os.poll(poll, 100) > 0) Native.awaitFrame(ready.getFd());
                 }
+            } catch (ErrnoException e) {
+                throw new IOException("Cannot wait for a guest frame", e);
             } finally {
                 if (display != 0) Native.closeDisplay(display);
             }
