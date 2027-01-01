@@ -11,7 +11,7 @@
  
  /* Ensure the stub_data struct covers the allocated area */
  static_assert(sizeof(struct stub_data) == STUB_DATA_PAGES * UM_KERN_PAGE_SIZE);
-@@ -47,6 +50,296 @@
+@@ -47,6 +50,307 @@
  static DEFINE_PER_CPU(struct mm_context *, running_context);
  
  /*
@@ -34,7 +34,7 @@
 +
 +struct uml_lane {
 +	struct mm_context *ctx;
-+	bool stale;		/* drop everything */
++	bool stale;		/* drop everything, only with nr != 0 */
 +	int nr;
 +	struct {
 +		unsigned long start, end;
@@ -165,6 +165,7 @@
 +		return &set->first;
 +	lane->ctx = &lane->own;
 +	lane->stale = true;
++	lane->nr = 1;
 +	if (init_stub(&lane->own)) {
 +		kfree(lane);
 +		return &set->first;
@@ -188,11 +189,12 @@
 +		if (lane->nr && lane->drop[lane->nr - 1].end == start) {
 +			lane->drop[lane->nr - 1].end = start + len;
 +		} else if (lane->nr == LANE_DROPS) {
++			/* nr stays, because enter_lane() checks it without the lock. */
 +			lane->stale = true;
-+			lane->nr = 0;
 +		} else {
 +			lane->drop[lane->nr].start = start;
-+			lane->drop[lane->nr++].end = start + len;
++			lane->drop[lane->nr].end = start + len;
++			WRITE_ONCE(lane->nr, lane->nr + 1);
 +		}
 +	}
 +}
@@ -204,11 +206,11 @@
 +
 +	if (lane->stale)
 +		unmap(id, 0, STUB_START);
-+	for (i = 0; i < lane->nr; i++)
++	for (i = 0; !lane->stale && i < lane->nr; i++)
 +		unmap(id, lane->drop[i].start,
 +		      lane->drop[i].end - lane->drop[i].start);
 +	lane->stale = false;
-+	lane->nr = 0;
++	WRITE_ONCE(lane->nr, 0);
 +}
 +
 +/* uml_enter_userspace() for an address space with lanes. */
@@ -235,16 +237,25 @@
 +	for (;;) {
 +		flushes = atomic_read_acquire(all_flushes);
 +		ctx->syncing = true;
-+		scoped_guard(spinlock_irqsave, &mm->page_table_lock) {
-+			lane_apply_drops(lane);
-+			/* The page tables have it, so only this lane misses it. */
-+			refill |= fault && uml_page_synced(mm, fault);
-+		}
-+		um_tlb_sync(mm);
-+		scoped_guard(spinlock_irqsave, &mm->page_table_lock) {
-+			lane_apply_drops(lane);
-+			if (refill)
-+				uml_map_around(mm, &ctx->id, fault);
++		/* Each change of the interrupt state is a host call, so make it once. */
++		scoped_guard(irqsave) {
++			if (fault || READ_ONCE(lane->nr)) {
++				guard(spinlock)(&mm->page_table_lock);
++				lane_apply_drops(lane);
++				/* The page tables have it, so only this lane misses it. */
++				refill |= fault && uml_page_synced(mm, fault);
++			}
++			/*
++			 * This takes the lock, so afterwards we see every drop that another
++			 * lane queued for a flush from before the count above.
++			 */
++			um_tlb_sync(mm);
++			if (refill || READ_ONCE(lane->nr)) {
++				guard(spinlock)(&mm->page_table_lock);
++				lane_apply_drops(lane);
++				if (refill)
++					uml_map_around(mm, &ctx->id, fault);
++			}
 +		}
 +		ctx->syncing = false;
 +		if (ctx->sync_failed)
@@ -308,7 +319,7 @@
   * Returns the stub to run in, with its turnstile held and its mappings up to date.
   * fault is the address of a fault that was just handled, or 0.
   *
-@@ -56,8 +349,11 @@
+@@ -56,8 +360,11 @@
  {
  	struct mm_struct *mm = current->mm;
  	struct mm_context *ctx = &mm->context;
@@ -320,7 +331,7 @@
  	enter_turnstile(&ctx->id);
  	this_cpu_write(running_context, ctx);
  	for (;;) {
-@@ -127,9 +423,14 @@
+@@ -127,9 +434,14 @@
  void uml_stop_userspace(struct mm_struct *mm)
  {
  	struct mm_context *ctx = &mm->context;
@@ -335,7 +346,7 @@
  	seq = smp_load_acquire(&ctx->run_seq);
  	if (!(seq & 1))
  		return;
-@@ -142,24 +443,16 @@
+@@ -142,24 +454,16 @@
  	}
  }
  
@@ -366,7 +377,7 @@
  
  	stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
  	if (stack == 0) {
-@@ -174,7 +467,7 @@
+@@ -174,7 +478,7 @@
  
  	scoped_guard(spinlock_irqsave, &mm_list_lock) {
  		/* Insert into list, used for lookups when the child dies */
@@ -375,7 +386,7 @@
  	}
  
  	ret = start_userspace(new_id);
-@@ -192,12 +485,34 @@
+@@ -192,12 +496,34 @@
  
   out_free:
  	scoped_guard(spinlock_irqsave, &mm_list_lock)
@@ -411,7 +422,7 @@
  /*
   * A stub that has been killed but not yet reaped, and the resources that
   * cannot be released until the host says it is gone. destroy_context() cannot
-@@ -230,10 +545,8 @@
+@@ -230,10 +556,8 @@
  	}
  }
  
@@ -423,7 +434,7 @@
  	/*
  	 * If init_new_context wasn't called, this will be
  	 * zero, resulting in a kill(0), which will result in the
-@@ -249,7 +562,7 @@
+@@ -249,7 +573,7 @@
  	}
  
  	scoped_guard(spinlock_irqsave, &mm_list_lock)
@@ -432,7 +443,7 @@
  
  	/*
  	 * Killing a stub is cheap; waiting for it to die is not, and this path
-@@ -298,6 +611,12 @@
+@@ -298,6 +622,12 @@
  	free_pages(mmu->id.stack, ilog2(STUB_DATA_PAGES));
  }
  

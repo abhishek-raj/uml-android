@@ -858,7 +858,48 @@
  
  	return n;
  }
-@@ -301,6 +317,7 @@
+@@ -251,6 +267,7 @@
+ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
+ {
+ 	int oldval, ret;
++	atomic_t *word;
+ 	struct page *page;
+ 	unsigned long addr = (unsigned long) uaddr;
+ 	pte_t *pte;
+@@ -273,25 +290,26 @@
+ 		((unsigned long) addr & ~PAGE_MASK);
+ #endif
+ 	uaddr = (u32 *) addr;
+-	oldval = *uaddr;
+ 
++	/* Guest code on another CPU can change the word at any time. */
++	word = (atomic_t *)uaddr;
+ 	ret = 0;
+ 
+ 	switch (op) {
+ 	case FUTEX_OP_SET:
+-		*uaddr = oparg;
++		oldval = atomic_xchg(word, oparg);
+ 		break;
+ 	case FUTEX_OP_ADD:
+-		*uaddr += oparg;
++		oldval = atomic_fetch_add(oparg, word);
+ 		break;
+ 	case FUTEX_OP_OR:
+-		*uaddr |= oparg;
++		oldval = atomic_fetch_or(oparg, word);
+ 		break;
+ 	case FUTEX_OP_ANDN:
+-		*uaddr &= ~oparg;
++		oldval = atomic_fetch_andnot(oparg, word);
+ 		break;
+ 	case FUTEX_OP_XOR:
+-		*uaddr ^= oparg;
++		oldval = atomic_fetch_xor(oparg, word);
+ 		break;
+ 	default:
+ 		ret = -ENOSYS;
+@@ -301,6 +319,7 @@
  #else
  	kunmap_atomic((void *)addr);
  #endif
@@ -866,7 +907,18 @@
  
  out_inuser:
  	preempt_enable();
-@@ -359,6 +376,7 @@
+@@ -350,15 +369,15 @@
+ 	uaddr = kmap_atomic(page) + ((unsigned long) uaddr & ~PAGE_MASK);
+ #endif
+ 
+-	*uval = *uaddr;
+-
+-	ret = cmpxchg(uaddr, oldval, newval);
++	/* The caller compares this to see whether the exchange happened. */
++	*uval = cmpxchg(uaddr, oldval, newval);
+ 
+ #ifdef CONFIG_64BIT
+ 	pagefault_enable();
  #else
  	kunmap_atomic(uaddr);
  #endif

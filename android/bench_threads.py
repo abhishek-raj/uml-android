@@ -1,6 +1,7 @@
 """Time multithreaded Alpine programs on the normal and the parallel test kernel.
 
 Runs them in a RAM-only guest, on the same input every time, and checks what they wrote.
+Alpine only keeps the latest packages, so compare results only if the versions match.
 Usage: python3 -B android/bench_threads.py [CPUS] [--swap]
 """
 import hashlib
@@ -31,9 +32,9 @@ run() {
     name=$1 threads=$2 unpack=$3
     shift 3
     start=$(now)
-    "$@" < /input > /tmp/out 2> /tmp/err || echo "bench: $name failed: $(tail -n 1 /tmp/err)"
+    "$@" < /input > /tmp/out 2> /tmp/err && state=ok || state=FAILED
     end=$(now)
-    $unpack < /tmp/out | cmp -s - /input && state=ok || state=WRONG
+    $unpack < /tmp/out | cmp -s - /input || state=WRONG
     echo "bench: $name $threads $(((end - start) * 10)) $state"
 }
 for n in COUNTS; do
@@ -97,11 +98,12 @@ def build(image, cpus):
     if hashlib.sha256(rootfs).hexdigest() != ROOTFS_SHA256:
         raise SystemExit("Alpine root filesystem checksum mismatch")
     unpack(rootfs, root)
+    # Before the packages, which Alpine updates: the input has to stay the same.
+    files = sorted(p for d in ("usr", "lib", "bin") for p in (root / d).rglob("*") if p.is_file() and not p.is_symlink())
+    data = b"".join(p.read_bytes() for p in files) * 3 + random.Random(1).randbytes(4_000_000)
     for path in packages():
         print(path.rsplit("/", 1)[1])
         unpack(fetch(path), root)
-    files = sorted(p for d in ("usr", "lib", "bin") for p in (root / d).rglob("*") if p.is_file() and not p.is_symlink())
-    data = b"".join(p.read_bytes() for p in files) * 2 + random.Random(1).randbytes(4_000_000)
     (root / "input").write_bytes(data)
     (root / "init").write_text(INIT.replace("COUNTS", " ".join(map(str, counts(cpus)))))
     (root / "init").chmod(0o755)
@@ -109,7 +111,7 @@ def build(image, cpus):
     with image.open("wb") as out:
         subprocess.run(["cpio", "-o", "-H", "newc", "--owner=0:0", "--quiet"], cwd=root, input=names.encode(), stdout=out, check=True)
     shutil.rmtree(root)
-    print(f"input: {len(data)} bytes")
+    print(f"input: {len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()[:16]}")
 
 
 def boot(kernel, image, cpus, *extra):
@@ -118,10 +120,12 @@ def boot(kernel, image, cpus, *extra):
                f"ncpus={cpus}", f"stub_exe={folder / 'libuml-stub.so'}", f"initrd={image}", *extra, "rdinit=/init",
                "con=null", "con0=null,fd:1", "ssl=null", "panic=1"]
     result = subprocess.run(command, env=os.environ | {"UML_RAM_MEMFD": "1"}, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
     log = result.stdout.decode(errors="replace").replace("\r", "")
     times = {(n, int(t)): int(ms) for n, t, ms in re.findall(r"^bench: (\S+) (\d+) (\d+) ok$", log, re.M)}
-    if "bench: done" not in log or len(times) != 4 * len(counts(cpus)):
+    if extra and "parallel probe: execution lanes ready" not in log:
+        raise SystemExit(f"{kernel}: the lanes are not active")
+    if result.returncode or "bench: done" not in log or len(times) != 4 * len(counts(cpus)):
         raise SystemExit(log[-3000:] + f"\n{kernel}: a program failed or wrote wrong data")
     return times
 
@@ -129,8 +133,10 @@ def boot(kernel, image, cpus, *extra):
 cpus = next((int(a) for a in sys.argv[1:] if a.isdigit()), 4)
 if not 2 <= cpus <= 4:
     raise SystemExit("CPUS must be 2 to 4")
-image = WORK / f"init-{cpus}.cpio"
+version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:8]
+image = WORK / f"init-{cpus}-{version}.cpio"
 if not image.exists():
+    shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True, exist_ok=True)
     partial = image.with_suffix(".part")
     build(partial, cpus)

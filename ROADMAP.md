@@ -38,6 +38,7 @@ patch. A `[~]` fix is in the code, but no test has shown the bug.
 | [x] | A thread can still write through its old mapping after `fork()`; the same gap could corrupt pages being swapped out | 1 of 50 rounds, once | 0 of 650 |
 | [~] | Discarded pages can stay mapped after their page table was freed, or when `munmap()` and another flush overlap | Found in review only | Not reproduced |
 | [x] | `SIGBUS` reports the address of an earlier page fault | Found in review only | Correct address |
+| [x] | The kernel's changes to futex words are not atomic: updates from another CPU get lost, and a failed exchange can count as done, which leaves a priority-inheritance lock waiting | 3 of 3 runs | 0 of 9 runs |
 | [x] | In ptrace mode, the guest panics when a program loses its stub | 3 of 3 runs | 0 of 90 kills |
 | [~] | In ptrace mode, a stub that dies while its mappings change can leave memory locks held | Found in review only | 0 of 90 kills |
 | [~] | A failed stub start leaves a freed entry in the list of address spaces | Found in review only | Not tested |
@@ -107,19 +108,22 @@ balloon that adjusts usable capacity.
 #12: `4761233` adds a baseline; the separate parallel test kernel runs one lane
 per guest CPU for a multithreaded process. The invalidation in `2f8e66f` did not
 work, and its test could not fail; both are replaced. The current version passed
-8 four-CPU stress runs and 60 deliberate stub kills; earlier versions of it
-passed 34 and 420. `android/bench_threads.py` runs real programs on both
-kernels. With each at its best number of threads, the parallel kernel was 0.8x
-to 1.8x as fast when it ran second and 1.3x to 2.6x when it ran first (`pigz`
-gained most); a first run with other settings showed 1.6x to 2.8x. Open: whether
-programs with one thread get slower. They did within both runs, but not when
-comparing kernels that ran in the same position. Each entry into guest code
-makes more host calls than on the normal kernel, and lanes drop each other's
-mappings more than needed. Also open: why a stub once died by itself (not seen
-again), persistent disks, desktop and Android apps, and an app setting. #17:
-`6abe431` reduces idle stream refreshes. #21: `3bb41b3` sizes Alpine zram at
-startup only. #22: `8a01688` and `83fc13b` show live RAM and trim counters. #24:
-`5ae3d16` adds quick development checks; use full runs for final comparisons.
+8 four-CPU stress runs with its threads on all four CPUs; the stress runs of
+earlier versions kept the six mapping threads on one CPU and prove less.
+`android/bench_threads.py` runs real programs on both kernels. In quick runs on
+a warm phone, with each kernel at its best number of threads, the parallel
+kernel was 0.7x to 2.8x as fast; `pigz` gained in every run, `zstd` lost in two
+of four. Entering guest code no longer makes extra host calls when nothing is
+pending. Parked: a lane drops pages that another lane maps for the first time,
+and everything after 64 ranges, although it may never have had them. Six threads
+that constantly change mappings took 5 to 34 s, against 9 to 10 s on the normal
+kernel. Count how often lanes drop everything before changing this. Also open:
+whether programs with one thread get slower, why a stub once died by itself (not
+seen again), persistent disks, desktop and Android apps, and an app setting.
+#17: `6abe431` reduces idle stream refreshes. #21: `3bb41b3` sizes Alpine zram
+at startup only. #22: `8a01688` and `83fc13b` show live RAM and trim counters.
+#24: `5ae3d16` adds quick development checks; use full runs for final
+comparisons.
 
 ## Desktop usability and integration
 

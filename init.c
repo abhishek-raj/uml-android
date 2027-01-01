@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <linux/futex.h>
 #include <linux/userfaultfd.h>
 #include <sched.h>
 #include <setjmp.h>
@@ -95,6 +96,18 @@ static int probe_pair(long long single, uint64_t expected, int processes) {
     return munmap(p, sizeof(*p));
 }
 
+static atomic_uint worker_failures;
+/* From before anything was pinned, because children inherit that. */
+static int guest_cpus;
+
+static void pin_worker(int cpu) {
+    cpu_set_t set;
+    if (guest_cpus == 1) return;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    if (sched_setaffinity(0, sizeof(set), &set)) atomic_fetch_add(&worker_failures, 1);
+}
+
 struct mapping_test {
     pthread_barrier_t step;
     volatile unsigned *page;
@@ -105,6 +118,7 @@ static _Thread_local volatile int thread_marker;
 
 static void *check_mappings(void *arg) {
     struct mapping_test *test = arg;
+    pin_worker(1);
     thread_marker = 234;
     for (unsigned i = 1; i <= 48; i++) {
         pthread_barrier_wait(&test->step);
@@ -204,10 +218,7 @@ static void on_revoked(int sig) {
  * a mapping that mprotect() had already removed when it returned. */
 static void *revoke_worker(void *arg) {
     struct revoke *r = arg;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    CPU_SET(1, &set);
-    sched_setaffinity(0, sizeof(set), &set);
+    pin_worker(1);
     if (sigsetjmp(revoked, 1)) {
         atomic_store(&r->faulted, 1);
         return NULL;
@@ -244,6 +255,7 @@ static int probe_revoke(void) {
 
 static void *spin_worker(void *arg) {
     struct revoke *r = arg;
+    pin_worker(1);
     while (!atomic_load(&r->closed)) atomic_store(&r->running, 1);
     return NULL;
 }
@@ -274,10 +286,7 @@ static int probe_cow_flush(void) {
 
 static void *count_worker(void *arg) {
     struct revoke *r = arg;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    CPU_SET(1, &set);
-    sched_setaffinity(0, sizeof(set), &set);
+    pin_worker(1);
     while (!atomic_load(&r->closed)) {
         ++*r->page;
         atomic_store(&r->running, 1);
@@ -313,7 +322,7 @@ static int probe_fork_snapshot(void) {
     return leaked != 0;
 }
 
-static atomic_uint churn_errors, churn_failures;
+static atomic_uint churn_errors, churn_failures, churn_cpus;
 
 /* Every page carries its own value, so a page that is mapped in the wrong place,
  * or that the kernel reused too early, does not read back. */
@@ -338,6 +347,7 @@ static void *churn_worker(void *arg) {
             if (p[i * WORDS] != (i >= 32 && i < 64 ? 0 : (seed | round << 8 | i)))
                 atomic_fetch_add(&churn_errors, 1);
         if (munmap((void *)p, PAGES * 4096)) atomic_fetch_add(&churn_failures, 1);
+        atomic_fetch_or(&churn_cpus, 1u << sched_getcpu());
     }
     return NULL;
 }
@@ -376,22 +386,20 @@ static int probe_churn(void) {
     }
     for (int i = 0; i < 6; ++i)
         if (pthread_join(threads[i], NULL)) return 1;
+    int used = __builtin_popcount(atomic_load(&churn_cpus));
     unsigned wrong = atomic_load(&churn_errors), failed = atomic_load(&churn_failures);
-    printf("probe: six threads changing mappings, %u wrong pages, %u failed calls, %lld ms\n",
-           wrong, failed, (now_ns() - start) / 1000000);
-    return wrong || failed;
+    printf("probe: six threads changing mappings, %u wrong pages, %u failed calls, %d of %d CPUs, %lld ms\n",
+           wrong, failed, used, guest_cpus, (now_ns() - start) / 1000000);
+    return wrong || failed || used != guest_cpus;
 }
 
 static void *touch_worker(void *arg) {
     struct revoke *r = arg;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    CPU_SET(1, &set);
-    sched_setaffinity(0, sizeof(set), &set);
+    pin_worker(1);
     while (!atomic_load(&r->closed)) {
         /* The kernel faults the page in, so this also overlaps where threads share a stub. */
-        madvise((void *)r->page, 4096, MADV_DONTNEED);
-        syscall(SYS_getrandom, r->page, 64, 1);
+        if (madvise((void *)r->page, 4096, MADV_DONTNEED) || syscall(SYS_getrandom, r->page, 64, 1) != 64)
+            atomic_fetch_add(&worker_failures, 1);
         atomic_fetch_add(&r->running, 1);
     }
     return NULL;
@@ -423,6 +431,70 @@ static int probe_table_reclaim(void) {
     pthread_join(thread, NULL);
     printf("probe: discarded pages still readable in %u of 100 rounds (%u pages)\n", rounds, stale);
     return stale | munmap(area, 2 * SIZE);
+}
+
+struct contended {
+    atomic_uint word, lock, running;
+    unsigned added, inside, broken, timeouts;
+};
+
+static void lock_pi(struct contended *c, unsigned tid) {
+    unsigned free = 0;
+    if (!atomic_compare_exchange_strong(&c->lock, &free, tid)) {
+        struct timespec end;
+        clock_gettime(CLOCK_REALTIME, &end);
+        end.tv_sec += 3;
+        while (syscall(SYS_futex, &c->lock, FUTEX_LOCK_PI, 0, &end, NULL, 0)) {
+            if (errno == EAGAIN || errno == EINTR) continue;
+            ++c->timeouts;
+            return;
+        }
+    }
+    if (c->inside++) ++c->broken;
+    --c->inside;
+    unsigned own = tid;
+    if (!atomic_compare_exchange_strong(&c->lock, &own, 0))
+        syscall(SYS_futex, &c->lock, FUTEX_UNLOCK_PI, 0, NULL, NULL, 0);
+}
+
+/* The kernel changes futex words for a program while others change them directly. */
+static int probe_futex_atomic(void) {
+    /* With one CPU, only the time slices of the two processes overlap. */
+    const unsigned adds = guest_cpus > 1 ? 200000 : 20000, locks = adds / 2;
+    struct contended *c = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (c == MAP_FAILED) return 1;
+    int status;
+    pid_t child = fork();
+    if (child < 0) return 1;
+    pin_worker(!child);
+    atomic_fetch_add(&c->running, 1);
+    while (atomic_load(&c->running) != 2) sched_yield();
+    if (!child) {
+        while (atomic_load(&c->running) == 2)
+            for (int i = 0; i < 64; ++i, ++c->added) {
+                atomic_fetch_add(&c->word, 1 << 20);
+                /* Varying gaps, or the cores hand the cache line over in lockstep. */
+                for (volatile int gap = i * 4; gap > 0; --gap);
+            }
+        atomic_store(&c->running, 4);
+        for (unsigned i = 0; i < locks && !c->timeouts; ++i) lock_pi(c, getpid());
+        _exit(atomic_load(&worker_failures) != 0);
+    }
+    atomic_uint other = 0;
+    unsigned failed = 0;
+    for (unsigned i = 0; i < adds; ++i)
+        failed += syscall(SYS_futex, &other, FUTEX_WAKE_OP, 0, 0, &c->word,
+                          FUTEX_OP(FUTEX_OP_ADD, 1, FUTEX_OP_CMP_EQ, 0)) < 0;
+    atomic_store(&c->running, 3);
+    while (atomic_load(&c->running) != 4) sched_yield();
+    /* The child only adds to the upper bits, and a lost update can be from either side. */
+    unsigned word = atomic_load(&c->word);
+    unsigned lost = ((adds - word) & 0xfffff) + ((c->added - (word >> 20)) & 0xfff);
+    for (unsigned i = 0; i < locks && !c->timeouts; ++i) lock_pi(c, getpid());
+    if (waitpid(child, &status, 0) != child) return 1;
+    printf("probe: futex operations: at least %u additions lost (peer made %u), %u failed, %u locks broken, %u timed out\n",
+           lost, c->added, failed, c->broken, c->timeouts);
+    return lost || failed || c->broken || c->timeouts || status || munmap(c, 4096);
 }
 
 /* Writing to a private copy of memory without a struct page must neither deadlock nor
@@ -556,13 +628,16 @@ static int probe_exec_threads(void) {
 static int probe_threads(int parallel) {
     cpu_set_t cpus;
     if (sched_getaffinity(0, sizeof(cpus), &cpus)) return 1;
-    if (CPU_COUNT(&cpus) > 1) {
+    guest_cpus = CPU_COUNT(&cpus);
+    if (guest_cpus > 1) {
         atomic_uint ready = 3;
         struct cpu_worker single = {.cpu = 0, .ready = &ready};
         compute(&single);
         if (!single.elapsed || probe_pair(single.elapsed, single.result, 1) ||
             probe_pair(single.elapsed, single.result, 0))
             return 1;
+        /* compute() pinned this thread, and everything started later inherits that. */
+        if (sched_setaffinity(0, sizeof(cpus), &cpus)) return 1;
     } else {
         puts("probe: one CPU, throughput not compared");
         if (parallel) return 1;
@@ -570,10 +645,17 @@ static int probe_threads(int parallel) {
     int failed = probe_mremap_holes();
     failed |= probe_sigbus();
     failed |= probe_device_copy();
+    failed |= probe_futex_atomic();
+    if (sched_setaffinity(0, sizeof(cpus), &cpus)) return 1;
     if (failed) return 1;
-    return thread_mappings() || probe_revoke() || probe_cow_flush() || probe_fork_snapshot() ||
-           probe_table_reclaim() || probe_churn() ||
-           (parallel && (probe_overlap() || probe_forked_threads() || probe_exec_threads()));
+    /* The workers of these checks run on CPU 1, so this thread must not. */
+    pin_worker(0);
+    failed = probe_revoke() || probe_cow_flush() || probe_fork_snapshot() || probe_table_reclaim() ||
+             (parallel && (probe_overlap() || probe_forked_threads() || probe_exec_threads()));
+    if (sched_setaffinity(0, sizeof(cpus), &cpus)) return 1;
+    failed = failed || thread_mappings() || probe_churn();
+    if (atomic_load(&worker_failures)) puts("probe: a worker failed");
+    return failed || atomic_load(&worker_failures);
 }
 
 static void benchmark(void) {
