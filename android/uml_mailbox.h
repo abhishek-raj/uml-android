@@ -3,8 +3,17 @@
 #define UML_HEADER 4096
 #define UML_EVENTS 64
 #define UML_EVENT_SIZE 56
-#define UML_WIDTH 480
-#define UML_HEIGHT 800
+#define UML_DEFAULT_WIDTH 480
+#define UML_DEFAULT_HEIGHT 800
+#define UML_SIZE_VALID(w, h) ((w) >= 320 && (h) >= 320 && (w) <= 2160 && (h) <= 2160)
+#ifdef __KERNEL__
+extern int uml_width, uml_height;
+#define UML_WIDTH uml_width
+#define UML_HEIGHT uml_height
+#else
+#define UML_WIDTH UML_DEFAULT_WIDTH
+#define UML_HEIGHT UML_DEFAULT_HEIGHT
+#endif
 #define UML_WIDTH_MM 68
 #define UML_HEIGHT_MM 113
 #define UML_FRAME_SIZE (UML_WIDTH * UML_HEIGHT * 4)
@@ -20,7 +29,8 @@ struct uml_mailbox {
 	/* Set by the GPU producer before publishing each slot. */
 	unsigned int hardware[3];
 	unsigned int disable_hardware;
-	unsigned char padding[40];
+	unsigned int width, height;
+	unsigned char padding[32];
 	unsigned int head, tail;
 	char events[UML_EVENTS][UML_EVENT_SIZE];
 };

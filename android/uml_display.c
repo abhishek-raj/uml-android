@@ -25,6 +25,25 @@ static DECLARE_WAIT_QUEUE_HEAD(input_wait);
 static DEFINE_MUTEX(consumer);
 static_assert(sizeof(struct uml_mailbox) <= UML_HEADER);
 
+int uml_width __ro_after_init = UML_DEFAULT_WIDTH;
+int uml_height __ro_after_init = UML_DEFAULT_HEIGHT;
+
+static int __init size_setup(char *arg, int *add)
+{
+	int w, h;
+	char extra;
+
+	*add = 0;
+	if (sscanf(arg, "%dx%d%c", &w, &h, &extra) != 2 || !UML_SIZE_VALID(w, h))
+		return -EINVAL;
+	uml_width = w;
+	uml_height = h;
+	return 0;
+}
+__uml_setup("uml_size=", size_setup,
+"uml_size=<width>x<height>\n"
+"    Set the Linux desktop and touch resolution (default 480x800).\n\n");
+
 static int __init ready_setup(char *arg, int *add)
 {
 	*add = 0;

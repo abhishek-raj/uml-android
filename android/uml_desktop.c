@@ -141,12 +141,12 @@ static const struct drm_encoder_funcs encoder_funcs = {
 	.destroy = drm_encoder_cleanup,
 };
 
-static const struct drm_display_mode mode = {
-	DRM_MODE_INIT(60, UML_WIDTH, UML_HEIGHT, UML_WIDTH_MM, UML_HEIGHT_MM),
-};
-
 static int connector_modes(struct drm_connector *connector)
 {
+	const struct drm_display_mode mode = {
+		DRM_MODE_INIT(60, UML_WIDTH, UML_HEIGHT, UML_WIDTH_MM, UML_HEIGHT_MM),
+	};
+
 	return drm_connector_helper_get_modes_fixed(connector, &mode);
 }
 

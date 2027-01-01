@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private Settings settings;
     private TextView status, warning, output;
     private LinearLayout controls;
+    private Button resolution;
     private static final int BACKGROUND = 0xff0d121b, PANEL = 0xff192231,
             INK = 0xfff2f6ff, MUTED = 0xffa7b8ce, ACCENT = 0xff76e2c5, RED = 0xffffa9a5;
     private Button version, main, install, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
@@ -139,6 +140,7 @@ public final class MainActivity extends Activity {
         cores = button(hardware, "", v -> chooseCores());
         waiting = button(hardware, "", v -> chooseWaiting());
         graphics = button(hardware, "", v -> chooseGraphics());
+        resolution = button(hardware, "", v -> chooseResolution());
         LinearLayout tools = section(controls, "DIAGNOSTICS");
         check = button(tools, "Check this phone", v -> check());
         checkGraphics = button(tools, "Check graphics (experimental)", v -> checkGraphics());
@@ -196,6 +198,8 @@ public final class MainActivity extends Activity {
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
         waiting.setVisibility(settings.cores() > 1 ? View.VISIBLE : View.GONE);
         graphics.setText("Graphics: " + (settings.sharedGpu() ? "Shared GPU buffers" : settings.graphics().label));
+        resolution.setVisibility(image.alpine() ? View.VISIBLE : View.GONE);
+        resolution.setText("Resolution: " + settings.resolution());
         reset.setText("Reset " + name + "…");
         reset.setVisibility(stopped && image.installed() ? View.VISIBLE : View.GONE);
     }
@@ -341,6 +345,13 @@ public final class MainActivity extends Activity {
                 "Standard: briefly wait on the CPU",
                 "Sleep: may use less CPU, but scrolling can be slower"},
                 settings.sleepOnContention() ? 1 : 0, i -> settings.setSleepOnContention(i == 1));
+    }
+
+    private void chooseResolution() {
+        Settings.Resolution[] modes = Settings.Resolution.values();
+        String[] labels = {"Compact", "Portrait", "Landscape", "Tablet (4:3)", "Full HD"};
+        for (int i = 0; i < modes.length; ++i) labels[i] += "  ·  " + modes[i];
+        choose("Alpine display", labels, settings.resolution().ordinal(), i -> settings.setResolution(modes[i]));
     }
 
     private void chooseGraphics() {

@@ -6,6 +6,35 @@ import android.content.SharedPreferences;
 
 /** The user's choices. Each takes effect the next time Android starts. */
 final class Settings {
+    enum Resolution {
+        COMPACT(480, 800), PORTRAIT(720, 1280), LANDSCAPE(1280, 720),
+        TABLET(1440, 1080), FULL_HD(1920, 1080);
+
+        final int width, height;
+
+        Resolution(int width, int height) {
+            this.width = width;
+            this.height = height;
+        }
+
+        @Override public String toString() {
+            return width + "x" + height;
+        }
+    }
+
+    Resolution resolution() {
+        if (alpine) {
+            String value = saved.getString("resolution", "");
+            for (Resolution size : Resolution.values())
+                if (size.name().equals(value)) return size;
+        }
+        return Resolution.COMPACT;
+    }
+
+    void setResolution(Resolution size) {
+        saved.edit().putString("resolution", size.name()).apply();
+    }
+
     enum Graphics {
         GPU("GPU (experimental)"), FAST("Fast"), COMPATIBLE("Compatible");
 

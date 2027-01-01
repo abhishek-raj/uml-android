@@ -168,6 +168,9 @@ assets. It needs the tools listed above plus
 - **CPU cores** sets one to four virtual CPUs. The default is two. Threads of the
   same guest app still take turns, so more cores only help when several apps or
   services are busy.
+- **Resolution** selects Alpine's monitor at the next boot, from 480x800 (default)
+  to 1920x1080. Landscape modes request a landscape viewer. Larger modes use
+  more RAM and graphics bandwidth. Android guests stay at 480x800.
 - **CPU waiting** appears with two or more virtual CPUs. **Standard** keeps
   the original behavior. **Sleep** skips optimistic spinning when threads of
   one guest process contend for its UML userspace lock. This may save CPU time

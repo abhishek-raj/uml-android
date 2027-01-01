@@ -1,6 +1,7 @@
 package dev.rajab.umlapp;
 
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.media.AudioManager;
@@ -22,6 +23,7 @@ import java.io.IOException;
 /** The guest's screen. Closing it leaves the guest running. */
 public final class ScreenActivity extends Activity implements SurfaceHolder.Callback {
     private Guest guest;
+    private Settings.Resolution size;
     private Thread renderer;
     private int pointer = -1;
     private final Guest.Listener listener = () -> runOnUiThread(() -> {
@@ -31,6 +33,9 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         guest = Guest.get(this);
+        size = guest.selected().settings.resolution();
+        if (size.width > size.height)
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root = new LinearLayout(this);
@@ -45,14 +50,14 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         display.setContentDescription(guest.selected().release + " screen");
         // Let the phone's compositor scale a guest-sized buffer, not the CPU.
         display.getHolder().setFormat(PixelFormat.RGBA_8888);
-        display.getHolder().setFixedSize(Guest.WIDTH, Guest.HEIGHT);
+        display.getHolder().setFixedSize(size.width, size.height);
         display.getHolder().addCallback(this);
         display.setOnTouchListener(this::touch);
         FrameLayout area = new FrameLayout(this);
         area.addView(display, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
         area.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            float scale = Math.min((r - l) / (float) Guest.WIDTH, (b - t) / (float) Guest.HEIGHT);
-            int width = Math.round(Guest.WIDTH * scale), height = Math.round(Guest.HEIGHT * scale);
+            float scale = Math.min((r - l) / (float) size.width, (b - t) / (float) size.height);
+            int width = Math.round(size.width * scale), height = Math.round(size.height * scale);
             FrameLayout.LayoutParams old = (FrameLayout.LayoutParams) display.getLayoutParams();
             if (scale > 0 && (old.width != width || old.height != height))
                 display.post(() -> display.setLayoutParams(
@@ -99,8 +104,8 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
             guest.input(kind);
             return true;
         }
-        int x = Math.max(0, Math.min(Guest.WIDTH - 1, (int) (event.getX(index) * Guest.WIDTH / v.getWidth())));
-        int y = Math.max(0, Math.min(Guest.HEIGHT - 1, (int) (event.getY(index) * Guest.HEIGHT / v.getHeight())));
+        int x = Math.max(0, Math.min(size.width - 1, (int) (event.getX(index) * size.width / v.getWidth())));
+        int y = Math.max(0, Math.min(size.height - 1, (int) (event.getY(index) * size.height / v.getHeight())));
         guest.input(kind + " " + x + " " + y + " " + (event.getEventTime() - event.getDownTime()));
         return true;
     }

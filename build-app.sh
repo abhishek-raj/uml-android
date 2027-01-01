@@ -32,6 +32,10 @@ if ! grep -qx CONFIG_DRM_VIRTIO_GPU=y build/binder/kernel.config; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for GPU graphics." >&2
     exit 1
 fi
+if ! grep -aq 'uml_size=' build/binder/libvmlinux.so; then
+    echo "Rebuild the UML kernel with bash build-kernel.sh for selectable resolutions." >&2
+    exit 1
+fi
 if ! grep -aq 'uml_audio_fd=' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for sound." >&2
     exit 1

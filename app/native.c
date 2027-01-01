@@ -238,7 +238,6 @@ failed:
 }
 
 /* The mailbox shared with the guest's /dev/uml-display driver. */
-enum { WIDTH = 480, HEIGHT = 800 };
 
 JAVA(void, input)(JNIEnv *env, jclass c, jlong frame, jint fd, jstring command) {
     (void)c;
@@ -286,23 +285,34 @@ JAVA(void, awaitFrame)(JNIEnv *env, jclass c, jint fd) {
     }
 }
 
-JAVA(jlong, map)(JNIEnv *env, jclass c, jint fd) {
+JAVA(jlong, map)(JNIEnv *env, jclass c, jint fd, jint width, jint height) {
     (void)c;
-    struct uml_mailbox *p = mmap(NULL, UML_VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (!UML_SIZE_VALID(width, height)) {
+        errno = EINVAL;
+        fail(env, "display size");
+        return 0;
+    }
+    struct uml_mailbox *p = mmap(NULL, UML_HEADER + 12 * width * height,
+                                 PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) {
         fail(env, "mmap");
         return 0;
     }
     p->front = UML_FRONT;
+    p->width = width;
+    p->height = height;
     return (jlong)p;
 }
 
-JAVA(void, unmap)(JNIEnv *env, jclass c, jlong frame) {
+JAVA(void, unmap)(JNIEnv *env, jclass c, jlong frame, jint bytes) {
     (void)env; (void)c;
-    munmap((void *)frame, UML_VIDEO_SIZE);
+    munmap((void *)frame, bytes);
 }
 
-struct slots { AHardwareBuffer *buffer[3]; };
+struct slots {
+    AHardwareBuffer *buffer[3];
+    int width, height;
+};
 
 JAVA(void, releaseBuffers)(JNIEnv *env, jclass c, jlong handle) {
     (void)env; (void)c;
@@ -312,11 +322,13 @@ JAVA(void, releaseBuffers)(JNIEnv *env, jclass c, jlong handle) {
     free(slots);
 }
 
-JAVA(jlong, shareBuffers)(JNIEnv *env, jclass c, jint channel) {
+JAVA(jlong, shareBuffers)(JNIEnv *env, jclass c, jint channel, jint width, jint height) {
     struct slots *slots = calloc(1, sizeof(*slots));
     if (!slots) return 0;
+    slots->width = width;
+    slots->height = height;
     for (int i = 0; i < 3; i++) {
-        slots->buffer[i] = allocate_slot(UML_WIDTH, UML_HEIGHT);
+        slots->buffer[i] = allocate_slot(width, height);
         if (!slots->buffer[i] || AHardwareBuffer_sendHandleToUnixSocket(slots->buffer[i], channel)) {
             Java_dev_rajab_umlapp_Native_releaseBuffers(env, c, (jlong)slots);
             return 0;
@@ -340,6 +352,7 @@ struct display {
     EGLContext context;
     EGLSurface surface;
     GLuint fbo[3], upload;
+    int width, height;
     bool shared_frame;
 };
 
@@ -380,7 +393,9 @@ JAVA(jlong, openDisplay)(JNIEnv *env, jclass c, jobject surface, jlong buffers) 
     }
     glGenTextures(1, &d->upload);
     glBindTexture(GL_TEXTURE_2D, d->upload);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, UML_WIDTH, UML_HEIGHT);
+    d->width = slots->width;
+    d->height = slots->height;
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, d->width, d->height);
     return (jlong)d;
 failed:
     Java_dev_rajab_umlapp_Native_closeDisplay(env, c, (jlong)d);
@@ -390,12 +405,13 @@ failed:
 JAVA(jboolean, drawDisplay)(JNIEnv *env, jclass c, jlong handle, jlong frame, jboolean again) {
     (void)env; (void)c;
     struct display *d = (void *)handle;
+    int w = d->width, h = d->height;
     struct uml_mailbox *box = (void *)frame;
     int slot = acquire_frame(box, again);
     if (slot < 0) return JNI_TRUE;
     if (box->hardware[slot]) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, d->fbo[slot]);
-        glBlitFramebuffer(0, 0, WIDTH, HEIGHT, 0, HEIGHT, WIDTH, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         /* XRGB scanouts do not define the high byte. SurfaceView uses RGBA. */
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
         glClearColor(0, 0, 0, 1);
@@ -407,9 +423,9 @@ JAVA(jboolean, drawDisplay)(JNIEnv *env, jclass c, jlong handle, jlong frame, jb
             return JNI_FALSE;
         }
     } else {
-        const void *pixels = (uint8_t *)frame + UML_HEADER + slot * UML_FRAME_SIZE;
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        if (!copy_texture(d->upload, 0, 0, 0, WIDTH, HEIGHT, true)) return JNI_FALSE;
+        const void *pixels = (uint8_t *)frame + UML_HEADER + slot * w * h * 4;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        if (!copy_texture(d->upload, 0, 0, 0, w, h, true)) return JNI_FALSE;
     }
     if (!eglSwapBuffers(d->egl, d->surface)) return JNI_FALSE;
     if (box->hardware[slot] && !d->shared_frame) {
@@ -419,7 +435,8 @@ JAVA(jboolean, drawDisplay)(JNIEnv *env, jclass c, jlong handle, jlong frame, jb
     return JNI_TRUE;
 }
 
-JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jlong buffers, jboolean again) {
+JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jlong buffers,
+                        jboolean again, jint width, jint height) {
     (void)c;
     struct uml_mailbox *box = (void *)frame;
     int slot = acquire_frame(box, again);
@@ -430,12 +447,12 @@ JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jlo
     if (!window) return JNI_FALSE;
     jboolean drawn = JNI_FALSE;
     if (!ANativeWindow_lock(window, &buffer, NULL)) {
-        if (buffer.width == WIDTH && buffer.height == HEIGHT &&
+        if (buffer.width == width && buffer.height == height &&
             (buffer.format == WINDOW_FORMAT_RGBA_8888 || buffer.format == WINDOW_FORMAT_RGBX_8888)) {
-            const uint8_t *from = (const uint8_t *)frame + UML_HEADER + slot * UML_FRAME_SIZE;
+            const uint8_t *from = (const uint8_t *)frame + UML_HEADER + slot * width * height * 4;
             AHardwareBuffer *shared = buffers && box->hardware[slot]
                     ? ((struct slots *)buffers)->buffer[slot] : NULL;
-            unsigned stride = WIDTH;
+            unsigned stride = width;
             void *pixels = NULL;
             if (!shared || !AHardwareBuffer_lock(shared, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,
                                                  -1, NULL, &pixels)) {
@@ -445,10 +462,10 @@ JAVA(jboolean, present)(JNIEnv *env, jclass c, jobject surface, jlong frame, jlo
                     stride = desc.stride;
                     from = pixels;
                 }
-                for (int y = 0; y < HEIGHT; ++y) {
+                for (int y = 0; y < height; ++y) {
                     uint32_t *row = (uint32_t *)buffer.bits + y * buffer.stride;
-                    memcpy(row, from + y * stride * 4UL, WIDTH * 4);
-                    if (shared) for (int x = 0; x < WIDTH; x++) row[x] |= 0xff000000;
+                    memcpy(row, from + y * stride * 4UL, width * 4);
+                    if (shared) for (int x = 0; x < width; x++) row[x] |= 0xff000000;
                 }
                 if (shared) AHardwareBuffer_unlock(shared, NULL);
                 drawn = JNI_TRUE;

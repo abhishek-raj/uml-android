@@ -19,6 +19,7 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "uml_mailbox.h"
@@ -87,6 +88,7 @@ static uint32_t last_fence;
 
 /* The monitor. */
 static uint8_t *screen;
+static uint32_t width = UML_DEFAULT_WIDTH, height = UML_DEFAULT_HEIGHT;
 static int ready = -1;
 static GLuint slots[3];
 static uint32_t shown; /* the resource that the guest chose to show */
@@ -259,19 +261,20 @@ static uint32_t submit(struct request *request, struct virtio_gpu_cmd_submit *co
 static uint32_t show(void) {
     static unsigned back = UML_BACK;
     struct uml_mailbox *box = (void *)screen;
-    uint32_t *frame = (void *)(screen + UML_HEADER + back * UML_FRAME_SIZE);
+    size_t bytes = width * height * 4;
+    uint32_t *frame = (void *)(screen + UML_HEADER + back * bytes);
     unsigned old;
     box->hardware[back] = 0;
     if (shown) {
         struct virgl_renderer_resource_info info;
         if (virgl.resource_get_info(shown, &info)) return VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
         if (slots[back] && !__atomic_load_n(&box->disable_hardware, __ATOMIC_ACQUIRE) &&
-            info.tex_id && !view.x && !view.y && info.width == UML_WIDTH && info.height == UML_HEIGHT &&
+            info.tex_id && !view.x && !view.y && info.width == width && info.height == height &&
             (info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM ||
              info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM ||
              info.virgl_format == VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM ||
              info.virgl_format == VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM)) {
-            if (copy_texture(info.tex_id, slots[back], 0, 0, UML_WIDTH, UML_HEIGHT,
+            if (copy_texture(info.tex_id, slots[back], 0, 0, width, height,
                              info.flags & VIRTIO_GPU_RESOURCE_FLAG_Y_0_TOP)) {
                 box->hardware[back] = 1;
                 goto publish;
@@ -281,17 +284,17 @@ static uint32_t show(void) {
         }
         bool swap = info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM ||
                     info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
-        struct virgl_box area = {view.x, view.y, 0, UML_WIDTH, UML_HEIGHT, 1};
-        struct iovec to = {frame, UML_FRAME_SIZE};
-        if (virgl.transfer_read_iov(shown, 0, 0, UML_WIDTH * 4, 0, &area, 0, &to, 1))
+        struct virgl_box area = {view.x, view.y, 0, width, height, 1};
+        struct iovec to = {frame, bytes};
+        if (virgl.transfer_read_iov(shown, 0, 0, width * 4, 0, &area, 0, &to, 1))
             return VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
-        for (int i = 0; i < UML_WIDTH * UML_HEIGHT; ++i) {
+        for (unsigned i = 0; i < width * height; ++i) {
             uint32_t p = frame[i];
             if (swap) p = (p & 0xff00) | (p & 0xff) << 16 | (p >> 16 & 0xff);
             frame[i] = p | 0xff000000;
         }
     } else {
-        memset(frame, 0, UML_FRAME_SIZE);
+        memset(frame, 0, bytes);
     }
 publish:
     old = __atomic_exchange_n(&box->middle, back | UML_DIRTY, __ATOMIC_ACQ_REL);
@@ -302,8 +305,8 @@ publish:
 
 /* Describes a monitor with a single size. Without this, Linux offers many that cannot be shown. */
 static void describe(struct virtio_gpu_resp_edid *reply) {
-    _Static_assert(UML_WIDTH < 4096 && UML_HEIGHT < 4096, "too large for the timing");
-    enum { ACROSS = 160, DOWN = 30, CLOCK = (UML_WIDTH + ACROSS) * (UML_HEIGHT + DOWN) * 60 / 10000 };
+    enum { ACROSS = 160, DOWN = 30 };
+    unsigned clock = (width + ACROSS) * (height + DOWN) * 60 / 10000;
     static const uint8_t start[] = {
         0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0,
         0x55, 0xac, 1, 0, 0, 0, 0, 0, 0, 36, /* made by "UML", product 1, 2026 */
@@ -312,9 +315,9 @@ static void describe(struct virtio_gpu_resp_edid *reply) {
         0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, /* no other sizes */
     };
     const uint8_t timing[18] = {
-        CLOCK & 255, CLOCK >> 8,
-        UML_WIDTH & 255, ACROSS, UML_WIDTH >> 8 << 4,
-        UML_HEIGHT & 255, DOWN, UML_HEIGHT >> 8 << 4,
+        clock & 255, clock >> 8,
+        width & 255, ACROSS, width >> 8 << 4,
+        height & 255, DOWN, height >> 8 << 4,
         48, 32, 3 << 4 | 10, 0, 0, 0, 0, 0, 0, 0x1a,
     };
     uint8_t *edid = reply->edid, sum = 0;
@@ -333,9 +336,9 @@ static uint32_t set_scanout(const struct virtio_gpu_set_scanout *command) {
     if (command->resource_id) {
         if (virgl.resource_get_info(command->resource_id, &info))
             return VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
-        if (command->r.width != UML_WIDTH || command->r.height != UML_HEIGHT ||
-            command->r.x > info.width || info.width - command->r.x < UML_WIDTH ||
-            command->r.y > info.height || info.height - command->r.y < UML_HEIGHT)
+        if (command->r.width != width || command->r.height != height ||
+            command->r.x > info.width || info.width - command->r.x < width ||
+            command->r.y > info.height || info.height - command->r.y < height)
             return VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
     }
     shown = command->resource_id;
@@ -438,7 +441,7 @@ static void handle(struct request *request) {
         break;
     }
     case VIRTIO_GPU_CMD_GET_DISPLAY_INFO:
-        reply.display.pmodes[0].r = (struct virtio_gpu_rect){0, 0, UML_WIDTH, UML_HEIGHT};
+        reply.display.pmodes[0].r = (struct virtio_gpu_rect){0, 0, width, height};
         reply.display.pmodes[0].enabled = screen != NULL;
         length = sizeof(reply.display);
         result = VIRTIO_GPU_RESP_OK_DISPLAY_INFO;
@@ -664,7 +667,19 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc != 3 && argc != 5 && argc != 6) return 2;
     if (argc >= 5) {
-        screen = mmap(NULL, UML_VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(argv[3]), 0);
+        int fd = atoi(argv[3]);
+        struct stat st;
+        struct uml_mailbox header;
+        if (fstat(fd, &st) || pread(fd, &header, sizeof(header), 0) != sizeof(header))
+            stop("cannot read the screen header");
+        /* Older Termux viewers leave the size fields at zero. */
+        if (header.width || header.height) {
+            width = header.width;
+            height = header.height;
+        }
+        if (!UML_SIZE_VALID(width, height) || st.st_size != UML_HEADER + 12 * width * height)
+            stop("invalid screen size");
+        screen = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (screen == MAP_FAILED) stop("cannot open the screen: %s", strerror(errno));
         ready = atoi(argv[4]);
     }

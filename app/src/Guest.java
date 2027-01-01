@@ -36,9 +36,7 @@ final class Guest {
         void changed();
     }
 
-    static final int WIDTH = 480, HEIGHT = 800;
     private static final String TAG = "UmlGuest";
-    private static final int FRAME_FD_SIZE = 4096 + 3 * WIDTH * HEIGHT * 4;
     private static Guest instance;
 
     static synchronized Guest get(Context context) {
@@ -59,6 +57,7 @@ final class Guest {
     private volatile boolean mounted, booted, stopRequested;
     private volatile Thread worker;
     private long frame;
+    private Settings.Resolution frameSize;
     private long buffers;
     private int signal = -1;
     private long generation;
@@ -177,6 +176,8 @@ final class Guest {
 
     private void run() throws IOException, ErrnoException {
         Settings settings = image.settings;
+        Settings.Resolution size = settings.resolution();
+        int frameBytes = 4096 + 12 * size.width * size.height;
         set(State.BOOTING, "Starting the kernel");
         long started = SystemClock.elapsedRealtime();
         File share = new File(image.dir, "share");
@@ -191,9 +192,10 @@ final class Guest {
         int[] network = null;
         int[] input = null;
         try (OutputStream log = new FileOutputStream(console())) {
-            frameFd = Native.memfd("uml-display", FRAME_FD_SIZE);
+            frameFd = Native.memfd("uml-display", frameBytes);
             synchronized (frameLock) {
-                frame = Native.map(frameFd);
+                frame = Native.map(frameFd, size.width, size.height);
+                frameSize = size;
                 signal = Native.frameSignal();
                 frameLock.notifyAll();
             }
@@ -210,7 +212,7 @@ final class Guest {
                     int[] pair = Native.pair();
                     long shared = 0;
                     try {
-                        shared = Native.shareBuffers(pair[0]);
+                        shared = Native.shareBuffers(pair[0], size.width, size.height);
                         if (shared != 0) gpu = Gpu.start(context, image.dir, frameFd, signal, pair[1]);
                         if (gpu != null) {
                             synchronized (frameLock) {
@@ -238,7 +240,7 @@ final class Guest {
             List<String> init = new ArrayList<>(Arrays.asList("qemu=1", "androidboot.hardware=redroid",
                     "androidboot.use_memfd=1",
                     "androidboot.redroid_gpu_mode=" + (gpu != null ? "host" : "guest"),
-                    "androidboot.redroid_width=" + WIDTH, "androidboot.redroid_height=" + HEIGHT,
+                    "androidboot.redroid_width=" + size.width, "androidboot.redroid_height=" + size.height,
                     "androidboot.redroid_dpi=160", "androidboot.redroid_fps=60",
                     "androidboot.uml_viewer=1", "androidboot.uml_mirror=1",
                     "androidboot.uml_shm=" + (graphics == Settings.Graphics.COMPATIBLE ? 1 : 2),
@@ -250,7 +252,7 @@ final class Guest {
             if (gpu != null) init.add("androidboot.redroid_gpu_node=/dev/dri/renderD128");
             int memory = settings.memory() != 0 ? settings.memory() : settings.automaticMemory();
             Log.i(TAG, image.release + ": using " + memory + " MB and "
-                    + settings.cores() + " cores, graphics " + graphics);
+                    + settings.cores() + " cores, graphics " + graphics + ", " + size);
             if (image.alpine()) {
                 init.clear();
                 for (String server : dns) init.add("dns=" + server);
@@ -263,7 +265,7 @@ final class Guest {
                     "uml_audio_fd=" + sound.guestEnd(),
                     "uml_display_fd=" + frameFd, "uml_ready_fd=" + signal,
                     "vec0:transport=fd,fd=" + network[0] + ",depth=128,gro=0"));
-            if (image.alpine()) Collections.addAll(kernel, "ubd0=" + image.root,
+            if (image.alpine()) Collections.addAll(kernel, "ubd0=" + image.root, "uml_size=" + size,
                     gpu != null ? "uml_desktop=gpu" : "uml_desktop");
             else Collections.addAll(kernel, "ubd0=" + cow + "," + image.root, "ubd1=" + image.data);
             if (gpu != null) kernel.add("virtio_uml.device=" + gpu.socket + ":16");
@@ -332,7 +334,7 @@ final class Guest {
                     signal = -1;
                     generation++;
                 }
-                if (frame != 0) Native.unmap(frame);
+                if (frame != 0) Native.unmap(frame, frameBytes);
                 if (buffers != 0) Native.releaseBuffers(buffers);
                 buffers = 0;
                 frame = 0;
@@ -483,11 +485,13 @@ final class Guest {
     /** A private descriptor keeps the wait valid even if the guest exits. */
     void render(Surface surface) throws IOException, InterruptedException {
         ParcelFileDescriptor waitFd;
+        Settings.Resolution size;
         long session;
         synchronized (frameLock) {
             // Two overlapping activities must not consume one another's stop wakeup.
             while (signal < 0 || rendering) frameLock.wait();
             waitFd = ParcelFileDescriptor.fromFd(signal);
+            size = frameSize;
             session = generation;
             rendering = true;
         }
@@ -509,7 +513,7 @@ final class Guest {
                         fallback = true;
                         again = true;
                     }
-                    again = display == 0 && !Native.present(surface, frame, buffers, again);
+                    again = display == 0 && !Native.present(surface, frame, buffers, again, size.width, size.height);
                 }
                 if (again) Thread.sleep(16); // retry a failed window lock, not an idle display
                 else if (!Thread.currentThread().isInterrupted()) Native.awaitFrame(ready.getFd());
