@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private Settings settings;
     private TextView status, warning, output;
     private LinearLayout controls;
-    private Button resolution, encoder, video, browser, reclaim;
+    private Button resolution, encoder, video, browser, reclaim, trim;
     private TextView address;
     private TextView usage;
     private boolean visible, readingMemory;
@@ -138,6 +138,13 @@ public final class MainActivity extends Activity {
         main.setTypeface(Typeface.DEFAULT_BOLD);
         stop = button(hero, "", v -> guest.stop());
         style(stop, PANEL, RED);
+        trim = button(hero, "Trim guest cache", v -> {
+            if (guest.trimCache()) {
+                trim.setEnabled(false);
+                trim.postDelayed(() -> trim.setEnabled(true), 5000);
+                android.widget.Toast.makeText(this, "Requested guest cache trim", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
         install = button(hero, "Install an app from this phone…", v -> chooseApp());
         encoder = button(hero, "Check H.264 encoder", v -> run(() -> {
             try {
@@ -259,6 +266,7 @@ public final class MainActivity extends Activity {
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setText("Stop " + name);
         stop.setEnabled(state != Guest.State.STOPPING);
+        trim.setVisibility(state == Guest.State.RUNNING && settings.reclaim() ? View.VISIBLE : View.GONE);
         memory.setText("Memory limit: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
         reclaim.setText("Reclaim unused RAM: " + (settings.reclaim() ? "On" : "Off"));
         cores.setText("CPU cores: " + settings.cores());

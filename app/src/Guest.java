@@ -458,6 +458,13 @@ final class Guest {
         }
     }
 
+    boolean trimCache() {
+        synchronized (inputLock) {
+            return state == State.RUNNING && inputFd >= 0 && image.settings.reclaim()
+                    && Native.trimCache(inputFd);
+        }
+    }
+
     boolean installing() {
         return installing != null && installing == uml;
     }

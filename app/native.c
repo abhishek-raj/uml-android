@@ -263,6 +263,11 @@ JAVA(void, input)(JNIEnv *env, jclass c, jlong frame, jint fd, jstring command) 
     if (n < 0 && errno != EAGAIN) fail(env, "Input notification");
 }
 
+JAVA(jboolean, trimCache)(JNIEnv *env, jclass c, jint fd) {
+    (void)env; (void)c;
+    return send(fd, "r", 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1;
+}
+
 JAVA(jint, frameSignal)(JNIEnv *env, jclass c) {
     (void)c;
     int fd = eventfd(0, EFD_CLOEXEC);

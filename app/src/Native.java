@@ -25,6 +25,7 @@ final class Native {
     static native long map(int fd, int width, int height) throws IOException;
     static native void unmap(long frame, int bytes);
     static native void input(long frame, int fd, String command) throws IOException;
+    static native boolean trimCache(int fd);
     static native int frameSignal() throws IOException;
     static native void wake(int fd);
     static native void awaitFrame(int fd) throws IOException;

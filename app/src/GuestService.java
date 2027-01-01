@@ -1,5 +1,6 @@
 package dev.rajab.umlapp;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,7 +10,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 
 /** Keeps the guest running while the app is minimized. */
@@ -18,7 +21,23 @@ public final class GuestService extends Service {
     private static final int ID = 1;
     private PowerManager.WakeLock awake;
     private int latest;
-    private final Guest.Listener listener = this::update;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean pressured;
+    private final Runnable pressureCheck = new Runnable() {
+        @Override public void run() {
+            Guest guest = Guest.get(GuestService.this);
+            if (guest.state() != Guest.State.RUNNING || !guest.selected().settings.reclaim()) return;
+            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+            getSystemService(ActivityManager.class).getMemoryInfo(info);
+            long margin = info.availMem - info.threshold;
+            if (!pressured && (info.lowMemory || margin < (128L << 20)))
+                pressured = guest.trimCache();
+            else if (!info.lowMemory && margin > (384L << 20))
+                pressured = false;
+            handler.postDelayed(this, 10000);
+        }
+    };
+    private final Guest.Listener listener = () -> handler.post(this::update);
 
     static void start(Context context, Image image) {
         context.startForegroundService(new Intent(context, GuestService.class)
@@ -48,6 +67,7 @@ public final class GuestService extends Service {
             guest.stop();
             if (guest.state() == Guest.State.STOPPED) stopSelf(id);
         } else if (guest.start(requested, () -> getMainExecutor().execute(this::finished))) {
+            pressured = false;
             if (!awake.isHeld()) awake.acquire();
         } else if (guest.state() == Guest.State.STOPPED) {
             stopSelf(id);
@@ -80,12 +100,16 @@ public final class GuestService extends Service {
     }
 
     private void update() {
-        if (Guest.get(this).state() != Guest.State.STOPPED)
+        Guest.State state = Guest.get(this).state();
+        if (state == Guest.State.RUNNING && !handler.hasCallbacks(pressureCheck))
+            handler.post(pressureCheck);
+        if (state != Guest.State.STOPPED)
             getSystemService(NotificationManager.class).notify(ID, notification());
     }
 
     @Override public void onDestroy() {
         Guest.get(this).remove(listener);
+        handler.removeCallbacksAndMessages(null);
         if (awake.isHeld()) awake.release();
         super.onDestroy();
     }

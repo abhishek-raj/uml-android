@@ -37,6 +37,7 @@ struct uml_mailbox {
 
 #ifdef __KERNEL__
 struct device;
+void uml_memory_pressure(void);
 /* Draws the next frame and shows it. Fails unless the host uses three frames. */
 int uml_display_publish(void (*draw)(void *frame, void *data), void *data);
 /* Takes one event of at most UML_EVENT_SIZE bytes, if there is one. */

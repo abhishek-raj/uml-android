@@ -16,7 +16,7 @@ for option in USERFAULTFD BPF_JIT PAGE_REPORTING; do
         exit 1
     }
 done
-if ! grep -aq 'uml_ram' build/binder/libvmlinux.so; then
+if ! grep -aq 'uml-reclaim: pressure trim' build/binder/libvmlinux.so; then
     echo "Rebuild the UML kernel with bash build-kernel.sh for free page reporting." >&2
     exit 1
 fi

@@ -172,8 +172,13 @@ assets. It needs the tools listed above plus
 - **Reclaim unused RAM** (on by default) lets the guest return free blocks of
   at least 64 KiB to Android. Linux isolates the blocks from its allocator
   before UML removes the backing from the RAM file. They can be allocated again
-  without rebooting. This is asynchronous and does not evict active pages or
-  file caches, or change the boot-time ceiling. A busy guest can still use its
+  without rebooting. The app also checks Android's available memory every ten
+  seconds. Within 128 MiB of the low-memory threshold, it requests one guest
+  cache trim and waits for 384 MiB of headroom before rearming. **Trim guest
+  cache** requests the same operation manually. The guest targets up to 16 MiB
+  per request when it has enough inactive file cache, without requesting swap.
+  Actual reclaimed blocks vary; reopening cached files can be slower.
+  This does not change the boot-time ceiling. A busy guest can still use its
   full limit. Disable it to compare page-fault costs. Termux launches opt in
   with `UML_RECLAIM=1`.
 - **CPU cores** sets one to four virtual CPUs. The default is two. Threads of the

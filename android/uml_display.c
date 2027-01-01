@@ -154,6 +154,8 @@ static irqreturn_t input_interrupt(int irq, void *data)
 
 	do {
 		n = os_read_file(input_fd, &byte, 1);
+		if (n == 1 && byte == 'r')
+			uml_memory_pressure();
 	} while (n > 0 || n == -EINTR);
 	wake_up_interruptible(&input_wait);
 	if (READ_ONCE(input_wake))
