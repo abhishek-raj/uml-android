@@ -354,12 +354,25 @@ struct display {
     GLuint fbo[3], upload;
     int width, height;
     bool shared_frame;
+    GLsync reading;
 };
+
+/* The front slot belongs to us until the next exchange. Let the window swap
+ * and the producer run while the GPU is still reading that slot. */
+static void finish_read(struct display *d) {
+    if (!d->reading) return;
+    GLenum status = glClientWaitSync(d->reading, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000);
+    if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+        glFinish();
+    glDeleteSync(d->reading);
+    d->reading = NULL;
+}
 
 JAVA(void, closeDisplay)(JNIEnv *env, jclass c, jlong handle) {
     (void)env; (void)c;
     struct display *d = (void *)handle;
     if (d->egl) {
+        finish_read(d);
         eglMakeCurrent(d->egl, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (d->surface) eglDestroySurface(d->egl, d->surface);
         if (d->context) eglDestroyContext(d->egl, d->context);
@@ -407,6 +420,7 @@ JAVA(jboolean, drawDisplay)(JNIEnv *env, jclass c, jlong handle, jlong frame, jb
     struct display *d = (void *)handle;
     int w = d->width, h = d->height;
     struct uml_mailbox *box = (void *)frame;
+    finish_read(d);
     int slot = acquire_frame(box, again);
     if (slot < 0) return JNI_TRUE;
     if (box->hardware[slot]) {
@@ -417,7 +431,8 @@ JAVA(jboolean, drawDisplay)(JNIEnv *env, jclass c, jlong handle, jlong frame, jb
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glFinish(); // Do not let the producer reclaim a slot still in use.
+        d->reading = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!d->reading) glFinish();
         if (glGetError() != GL_NO_ERROR) {
             __atomic_store_n(&box->disable_hardware, 1, __ATOMIC_RELEASE);
             return JNI_FALSE;
