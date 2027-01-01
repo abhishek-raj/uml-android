@@ -8,7 +8,7 @@ import android.os.SystemClock;
 import android.view.Surface;
 
 import java.io.IOException;
-import java.io.OutputStream;
+import java.io.DataOutputStream;
 import java.nio.ByteBuffer;
 
 /** Hardware AVC output for the guest surface, independent of Android screen capture. */
@@ -68,7 +68,7 @@ final class VideoEncoder implements AutoCloseable {
     }
 
     /** Drain one access unit without holding the guest's display lock during I/O. */
-    boolean drain(OutputStream out, long timeoutUs) throws IOException {
+    boolean drain(DataOutputStream out, long timeoutUs, boolean framed) throws IOException {
         int index = codec.dequeueOutputBuffer(output, timeoutUs);
         if (index < 0) return index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED;
         try {
@@ -81,7 +81,14 @@ final class VideoEncoder implements AutoCloseable {
         } finally {
             codec.releaseOutputBuffer(index, false);
         }
-        if (output.size > 0) out.write(scratch, 0, output.size);
+        if (output.size > 0) {
+            if (framed) {
+                out.writeInt(output.size);
+                out.writeInt(output.flags);
+                out.writeLong(output.presentationTimeUs);
+            }
+            out.write(scratch, 0, output.size);
+        }
         return true;
     }
 

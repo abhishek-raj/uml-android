@@ -73,6 +73,7 @@ python3 app/sparse.py "$out/empty.img" "$out/apk/assets/empty.bin"
 rm "$out/empty.img"
 
 guest=$out/apk/assets/guest
+cp app/alpine.html "$out/apk/assets/alpine.html"
 clang --target=aarch64-linux-android30 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -static -Os -Wall -Wextra -Werror \
     android/userdata-init.c -o "$guest/uml-init"

@@ -13,9 +13,11 @@ import android.util.Log;
 import android.view.Surface;
 import android.widget.Toast;
 
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -550,14 +552,24 @@ final class Guest {
         return stream;
     }
 
-    synchronized void startStream() throws IOException {
+    synchronized void startStream(boolean interactive) throws IOException {
         if (stream != null || stopRequested || state != State.RUNNING) return;
         long session;
         synchronized (frameLock) {
             if (rendering || buffers == 0) throw new IOException("Shared GPU buffers are required.");
             session = generation;
         }
-        VideoStream video = new VideoStream();
+        byte[] page = null;
+        if (interactive) {
+            try (InputStream file = context.getAssets().open("alpine.html")) {
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[4096];
+                int count;
+                while ((count = file.read(chunk)) > 0) bytes.write(chunk, 0, count);
+                page = bytes.toByteArray();
+            }
+        }
+        VideoStream video = new VideoStream(frameSize, page);
         stream = video;
         new Thread(() -> {
             try {
@@ -566,8 +578,6 @@ final class Guest {
                 synchronized (this) {
                     if (stream == video) notice = "Video stream stopped: " + e.getMessage();
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
             } finally {
                 synchronized (this) {
                     if (stream == video) stopStream();
@@ -580,12 +590,23 @@ final class Guest {
     synchronized void stopStream() {
         if (stream == null) return;
         VideoStream active = stream;
+        if (active.interactive()) input("cancel");
         stream = null;
         active.close();
         for (Listener listener : listeners) listener.changed();
     }
 
-    void streamFrames(VideoStream video, long session, OutputStream out) throws IOException, InterruptedException {
+    synchronized void streamInput(VideoStream video, String command) {
+        if (stream == video && video.interactive()) input(command);
+    }
+
+    synchronized void streamFailure(VideoStream video, Exception e) {
+        if (stream != video) return;
+        notice = "Video stream stopped: " + e.getMessage();
+        stopStream();
+    }
+
+    void streamFrames(VideoStream video, long session, DataOutputStream out) throws IOException, InterruptedException {
         Settings.Resolution size;
         synchronized (frameLock) {
             if (stream != video || session != generation || rendering) return;
@@ -603,7 +624,7 @@ final class Guest {
                         if (display == 0 || !Native.drawDisplay(display, frame, true))
                             throw new IOException("Cannot draw to the video surface.");
                     }
-                    while (video == stream && encoder.drain(out, 1000)) {}
+                    while (video == stream && encoder.drain(out, 1000, video.interactive())) {}
                     long delay = tick + 33 - SystemClock.elapsedRealtime();
                     if (delay > 0) Thread.sleep(delay);
                 }

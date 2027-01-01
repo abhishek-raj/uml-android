@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private Settings settings;
     private TextView status, warning, output;
     private LinearLayout controls;
-    private Button resolution, encoder, video;
+    private Button resolution, encoder, video, browser;
     private TextView address;
     private static final int BACKGROUND = 0xff0d121b, PANEL = 0xff192231,
             INK = 0xfff2f6ff, MUTED = 0xffa7b8ce, ACCENT = 0xff76e2c5, RED = 0xffffa9a5;
@@ -142,14 +142,8 @@ public final class MainActivity extends Activity {
                 return "Video check failed: " + e.getMessage();
             }
         }));
-        video = button(hero, "", v -> {
-            try {
-                if (guest.stream() == null) guest.startStream();
-                else guest.stopStream();
-            } catch (java.io.IOException e) {
-                log("Cannot start video: " + e.getMessage());
-            }
-        });
+        browser = button(hero, "Start browser viewer with touch", v -> startVideo(true));
+        video = button(hero, "", v -> startVideo(false));
         address = text(hero, 14, MUTED);
         address.setTextIsSelectable(true);
         controls = new LinearLayout(this);
@@ -190,6 +184,15 @@ public final class MainActivity extends Activity {
         super.onStop();
     }
 
+    private void startVideo(boolean interactive) {
+        try {
+            if (guest.stream() == null) guest.startStream(interactive);
+            else guest.stopStream();
+        } catch (java.io.IOException e) {
+            log("Cannot start video: " + e.getMessage());
+        }
+    }
+
     private void refresh() {
         Image image = guest.selected();
         settings = image.settings;
@@ -213,10 +216,12 @@ public final class MainActivity extends Activity {
         boolean canStream = state == Guest.State.RUNNING && settings.sharedGpu();
         VideoStream stream = guest.stream();
         encoder.setVisibility(canStream && stream == null ? View.VISIBLE : View.GONE);
+        browser.setVisibility(canStream && stream == null ? View.VISIBLE : View.GONE);
         video.setVisibility(canStream ? View.VISIBLE : View.GONE);
         video.setText(stream == null ? "Start local H.264 stream" : "Stop video stream");
         address.setVisibility(stream == null ? View.GONE : View.VISIBLE);
-        address.setText(stream == null ? "" : "Video only · This phone or SSH tunnel\n" + stream.url());
+        address.setText(stream == null ? "" : (stream.interactive() ? "Browser with touch" : "Video only")
+                + " · This phone or SSH tunnel\n" + stream.url());
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setText("Stop " + name);
         stop.setEnabled(state != Guest.State.STOPPING);

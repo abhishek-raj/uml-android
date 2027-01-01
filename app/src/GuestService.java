@@ -62,6 +62,7 @@ public final class GuestService extends Service {
 
     private Notification notification() {
         Guest guest = Guest.get(this);
+        VideoStream stream = guest.stream();
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1,
@@ -69,7 +70,8 @@ public final class GuestService extends Service {
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(MainActivity.describe(guest))
-                .setContentText(guest.stream() != null ? "Local video stream enabled" : null)
+                .setContentText(stream == null ? null : stream.interactive()
+                        ? "Browser viewer with touch enabled" : "Local video stream enabled")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
