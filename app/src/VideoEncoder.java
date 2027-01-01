@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.SystemClock;
+import android.os.Bundle;
 import android.view.Surface;
 
 import java.io.IOException;
@@ -90,6 +91,13 @@ final class VideoEncoder implements AutoCloseable {
             out.write(scratch, 0, output.size);
         }
         return true;
+    }
+
+    /** Lets a viewer that had to skip frames continue, even while the desktop is idle. */
+    void requestKeyFrame() {
+        Bundle request = new Bundle();
+        request.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+        codec.setParameters(request);
     }
 
     @Override public void close() {

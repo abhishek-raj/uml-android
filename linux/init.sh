@@ -137,6 +137,11 @@ if [ -c /dev/ttyS0 ]; then
     chmod 600 /dev/ttyS0
 fi
 cat > /run/clipboard <<'CLIP'
+# The helper outlives its desktop, and two of them split each other's input.
+mine=$XDG_RUNTIME_DIR/clipboard.pid
+old=$(cat "$mine" 2>/dev/null)
+[ -n "$old" ] && grep -qs /run/clipboard "/proc/$old/cmdline" && kill "$old"
+echo $$ > "$mine"
 exec 3<>/dev/ttyS0
 stty raw -echo <&3 || exit
 while IFS=' ' read -r id action content <&3; do

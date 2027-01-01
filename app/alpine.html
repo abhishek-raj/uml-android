@@ -45,14 +45,24 @@ async function send(event) {
   if (sending) return;
   sending = true;
   try {
-    while (pending.length) {
-      const response = await fetch('input/' + pending.shift(), {method:'POST',headers:{'X-UML':'1'}});
-      if (!response.ok) throw Error();
-    }
+    while (pending.length) await post(pending.shift());
   } catch {
-    pending.length = 0;
+    // The lost event may have been a release, so release everything before going on.
+    const before = statusText.textContent;
     statusText.textContent = 'Input disconnected';
+    while (connected) {
+      try {
+        await post('cancel');
+        statusText.textContent = before;
+        break;
+      } catch { await new Promise(done => setTimeout(done, 250)); }
+    }
+    pending.length = 0;
   } finally { sending = false; }
+}
+async function post(event) {
+  const response = await fetch('input/' + event, {method:'POST',headers:{'X-UML':'1'}});
+  if (!response.ok) throw Error();
 }
 function point(event) {
   const r = canvas.getBoundingClientRect();
@@ -84,10 +94,23 @@ canvas.onlostpointercapture = canvas.onpointercancel = () => {
   pointer = null;
 };
 canvas.oncontextmenu = e => e.preventDefault();
+// Trackpads send many small steps. Only whole notches go to the guest.
+const wheel = {x:0,y:0};
+function notches(axis, delta, mode, ticks) {
+  // Page zoom changes the pixels of a notch, but not the older 120 units.
+  const moved = ticks ? ticks / 120 : delta / (mode === 0 ? 100 : mode === 1 ? 3 : 1);
+  if (moved * wheel[axis] < 0) wheel[axis] = 0; // react at once to a change of direction
+  const sum = wheel[axis] + moved;
+  const whole = Math.trunc(sum + Math.sign(sum) * 1e-6);
+  wheel[axis] = sum - whole;
+  return Math.max(-99, Math.min(99, whole));
+}
 canvas.onwheel = e => {
   if (!connected) return;
   e.preventDefault();
-  send(`wheel/${Math.sign(e.deltaX)}/${-Math.sign(e.deltaY)}`);
+  const x = notches('x', e.deltaX, e.deltaMode, -e.wheelDeltaX);
+  const y = notches('y', -e.deltaY, e.deltaMode, e.wheelDeltaY);
+  if (x || y) send(`wheel/${x}/${y}`);
 };
 const keys = {Escape:1,Minus:12,Equal:13,Backspace:14,Tab:15,BracketLeft:26,BracketRight:27,
   Enter:28,ControlLeft:29,Semicolon:39,Quote:40,Backquote:41,ShiftLeft:42,Backslash:43,

@@ -620,6 +620,7 @@ path containing another matching kernel and stub to test those instead.
   Anyone with that URL and local access can view and control the guest. Use
   video-only mode when you don't want to allow input. Both modes send a
   periodic refresh instead of continually encoding an unchanged desktop.
+  The newest viewer replaces the previous one, so reloading the page reconnects.
   An animated page in Firefox showed 16-59 frames per second this way on a Galaxy S24 FE, and
   4-14 on the CPU.
 - `bash probe.sh --maps`: uses more pages than the host allows mappings per process

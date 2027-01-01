@@ -1,6 +1,7 @@
 """Boot the small test guest from a new image on a user-selected filesystem."""
 from pathlib import Path
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,4 +28,6 @@ def test(directory):
             subprocess.run(args, pass_fds=(disk.fileno(),), check=True)
 
 
+# The time limit of probe.sh must not leave the image behind.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped before the guest finished."))
 test(Path(sys.argv[1]))

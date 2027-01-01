@@ -672,6 +672,7 @@ final class Guest {
                         if (display == 0) display = Native.openDisplay(encoder.surface, buffers, true);
                         // Keep an idle connection alive without encoding 30 identical frames/s.
                         boolean refresh = tick >= refreshAt;
+                        if (refresh) encoder.requestKeyFrame();
                         if (display == 0 || !Native.drawDisplay(display, frame, refresh))
                             throw new IOException("Cannot draw to the video surface.");
                         if (refresh) refreshAt = tick + 1000;
