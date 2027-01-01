@@ -83,8 +83,13 @@ final class Settings {
                 ? Graphics.COMPATIBLE : Graphics.FAST;
     }
 
-    void setGraphics(Graphics choice) {
+    boolean sharedGpu() {
+        return alpine && graphics() == Graphics.GPU && saved.getBoolean("shared_gpu", false);
+    }
+
+    void setGraphics(Graphics choice, boolean shared) {
         saved.edit().putBoolean("gpu_graphics", choice == Graphics.GPU)
+                .putBoolean("shared_gpu", shared)
                 .putBoolean("compatible_graphics", choice == Graphics.COMPATIBLE).apply();
     }
 }

@@ -28,5 +28,10 @@ final class Native {
     static native int frameSignal() throws IOException;
     static native void wake(int fd);
     static native void awaitFrame(int fd) throws IOException;
-    static native boolean present(Surface surface, long frame, boolean again);
+    static native boolean present(Surface surface, long frame, long buffers, boolean again);
+    static native long shareBuffers(int socket);
+    static native void releaseBuffers(long buffers);
+    static native long openDisplay(Surface surface, long buffers);
+    static native void closeDisplay(long display);
+    static native boolean drawDisplay(long display, long frame, boolean again);
 }

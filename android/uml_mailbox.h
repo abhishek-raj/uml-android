@@ -17,7 +17,10 @@ struct uml_mailbox {
 	/* Only the middle slot changes hands. Initial slots: middle 0, front 1, back 2. */
 	unsigned int middle;
 	unsigned int front;
-	unsigned char padding[56];
+	/* Set by the GPU producer before publishing each slot. */
+	unsigned int hardware[3];
+	unsigned int disable_hardware;
+	unsigned char padding[40];
 	unsigned int head, tail;
 	char events[UML_EVENTS][UML_EVENT_SIZE];
 };

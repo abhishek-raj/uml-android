@@ -7,11 +7,14 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
-import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -27,6 +30,9 @@ public final class MainActivity extends Activity {
     private Guest guest;
     private Settings settings;
     private TextView status, warning, output;
+    private LinearLayout controls;
+    private static final int BACKGROUND = 0xff0d121b, PANEL = 0xff192231,
+            INK = 0xfff2f6ff, MUTED = 0xffa7b8ce, ACCENT = 0xff76e2c5, RED = 0xffffa9a5;
     private Button version, main, install, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
     private final Guest.Listener listener = () -> runOnUiThread(this::refresh);
 
@@ -42,13 +48,51 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    private LinearLayout section(LinearLayout root, String title) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(rounded(PANEL, 20));
+        panel.setPadding(dp(8), dp(8), dp(8), dp(8));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.topMargin = dp(16);
+        root.addView(panel, layout);
+        TextView label = text(panel, 12, MUTED);
+        label.setLetterSpacing(0.1f);
+        label.setText(title);
+        return panel;
+    }
+
     private Button button(LinearLayout parent, String text, View.OnClickListener action) {
         Button button = new Button(this);
         button.setText(text);
         button.setAllCaps(false);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setTextSize(16);
+        button.setPadding(dp(12), dp(10), dp(12), dp(10));
+        button.setMinHeight(dp(48));
+        button.setStateListAnimator(null);
+        style(button, PANEL, INK);
         button.setOnClickListener(action);
         parent.addView(button, new LinearLayout.LayoutParams(-1, -2));
         return button;
+    }
+
+    private void style(Button button, int fill, int color) {
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3376e2c5),
+                rounded(fill, 13), null));
+        button.setTextColor(new ColorStateList(new int[][]{
+                {-android.R.attr.state_enabled}, {}}, new int[]{color & 0x66ffffff, color}));
     }
 
     private TextView text(LinearLayout parent, int size, int color) {
@@ -66,32 +110,47 @@ public final class MainActivity extends Activity {
         guest = Guest.get(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(15, 20, 26));
-        int side = Math.round(16 * getResources().getDisplayMetrics().density);
+        int side = dp(16);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft() + side, insets.getSystemWindowInsetTop() + side,
-                    insets.getSystemWindowInsetRight() + side, insets.getSystemWindowInsetBottom());
+                    insets.getSystemWindowInsetRight() + side, insets.getSystemWindowInsetBottom() + side);
             return insets;
         });
-        status = text(root, 20, Color.rgb(144, 227, 207));
-        warning = text(root, 14, Color.rgb(255, 200, 120));
-        version = button(root, "", v -> chooseVersion());
-        main = button(root, "", v -> primary());
-        install = button(root, "Install an app from this phone…", v -> chooseApp());
-        stop = button(root, "Stop Android", v -> guest.stop());
-        memory = button(root, "", v -> chooseMemory());
-        cores = button(root, "", v -> chooseCores());
-        waiting = button(root, "", v -> chooseWaiting());
-        graphics = button(root, "", v -> chooseGraphics());
-        reset = button(root, "Reset Android…", v -> confirmReset());
-        check = button(root, "Check this phone", v -> check());
-        checkGraphics = button(root, "Check graphics (experimental)", v -> checkGraphics());
-        output = text(root, 12, Color.rgb(200, 211, 221));
+        TextView title = text(root, 28, INK);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setText("UML Android");
+        LinearLayout hero = section(root, "VIRTUAL MACHINE");
+        status = text(hero, 21, ACCENT);
+        version = button(hero, "", v -> chooseVersion());
+        style(version, PANEL, MUTED);
+        warning = text(hero, 14, 0xffffcf8a);
+        main = button(hero, "", v -> primary());
+        style(main, ACCENT, BACKGROUND);
+        main.setGravity(Gravity.CENTER);
+        main.setTypeface(Typeface.DEFAULT_BOLD);
+        install = button(hero, "Install an app from this phone…", v -> chooseApp());
+        stop = button(hero, "", v -> guest.stop());
+        style(stop, PANEL, RED);
+        controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        root.addView(controls);
+        LinearLayout hardware = section(controls, "RESOURCES");
+        memory = button(hardware, "", v -> chooseMemory());
+        cores = button(hardware, "", v -> chooseCores());
+        waiting = button(hardware, "", v -> chooseWaiting());
+        graphics = button(hardware, "", v -> chooseGraphics());
+        LinearLayout tools = section(controls, "DIAGNOSTICS");
+        check = button(tools, "Check this phone", v -> check());
+        checkGraphics = button(tools, "Check graphics (experimental)", v -> checkGraphics());
+        output = text(root, 12, MUTED);
         output.setTypeface(Typeface.MONOSPACE);
         output.setTextIsSelectable(true);
+        output.setVisibility(View.GONE);
+        reset = button(root, "", v -> confirmReset());
+        style(reset, BACKGROUND, RED);
         // The buttons may not fit in landscape or with large text.
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(15, 20, 26));
+        scroll.setBackgroundColor(BACKGROUND);
         scroll.addView(root);
         setContentView(scroll);
         if (Build.VERSION.SDK_INT >= 33)
@@ -120,26 +179,25 @@ public final class MainActivity extends Activity {
                 : !guest.notice().isEmpty() ? guest.notice() : childLimit();
         warning.setText(text);
         warning.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
-        version.setText("System: " + name);
+        version.setText((image.installed() ? "Installed" : "Not installed") + "  ·  Switch system…");
+        controls.setVisibility(stopped ? View.VISIBLE : View.GONE);
         version.setVisibility(stopped ? View.VISIBLE : View.GONE);
-        main.setText(!stopped ? "Open " + name + " screen"
+        main.setText(state == Guest.State.PREPARING ? "Preparing…" : state == Guest.State.STOPPING
+                ? "Stopping…" : !stopped ? "Open " + name + " screen"
                 : image.installed() ? "Start " + name : "Set up " + name + "…");
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
         install.setVisibility(state == Guest.State.RUNNING && !image.alpine() ? View.VISIBLE : View.GONE);
         install.setEnabled(!guest.installing());
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
+        stop.setText("Stop " + name);
         stop.setEnabled(state != Guest.State.STOPPING);
         memory.setText("Memory: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
         cores.setText("CPU cores: " + settings.cores());
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
-        waiting.setVisibility(stopped && settings.cores() > 1 ? View.VISIBLE : View.GONE);
-        graphics.setText("Graphics: " + settings.graphics().label);
-        for (Button option : new Button[]{memory, cores, graphics})
-            option.setVisibility(stopped ? View.VISIBLE : View.GONE);
+        waiting.setVisibility(settings.cores() > 1 ? View.VISIBLE : View.GONE);
+        graphics.setText("Graphics: " + (settings.sharedGpu() ? "Shared GPU buffers" : settings.graphics().label));
         reset.setText("Reset " + name + "…");
         reset.setVisibility(stopped && image.installed() ? View.VISIBLE : View.GONE);
-        check.setVisibility(stopped ? View.VISIBLE : View.GONE);
-        checkGraphics.setVisibility(stopped ? View.VISIBLE : View.GONE);
     }
 
     private String childLimit() {
@@ -265,7 +323,7 @@ public final class MainActivity extends Activity {
                     : size(mb) + (settings.tight(mb) ? ": your phone may stop Android" : "");
             if (mb == settings.memory()) selected = i;
         }
-        choose("Memory for Android", names, selected, i -> settings.setMemory(Settings.MEMORY[i]));
+        choose("Memory for " + guest.selected().release, names, selected, i -> settings.setMemory(Settings.MEMORY[i]));
     }
 
     private void chooseCores() {
@@ -275,7 +333,7 @@ public final class MainActivity extends Activity {
             names[i] = String.valueOf(Settings.CORES[i]);
             if (Settings.CORES[i] == settings.cores()) selected = i;
         }
-        choose("CPU cores for Android", names, selected, i -> settings.setCores(Settings.CORES[i]));
+        choose("CPU cores for " + guest.selected().release, names, selected, i -> settings.setCores(Settings.CORES[i]));
     }
 
     private void chooseWaiting() {
@@ -292,8 +350,14 @@ public final class MainActivity extends Activity {
                 "Compatible: slower, use it if the screen looks wrong"};
         // Only Android 12 has the Compatible mode, which is last.
         boolean android12 = guest.selected().release == Image.Release.ANDROID_12;
-        choose("Graphics", android12 ? names : Arrays.copyOf(names, 2), settings.graphics().ordinal(),
-                i -> settings.setGraphics(Settings.Graphics.values()[i]));
+        if (guest.selected().alpine()) {
+            names[2] = "Shared GPU buffers (experimental): avoid CPU frame copies";
+            choose("Graphics", names, settings.sharedGpu() ? 2 : settings.graphics().ordinal(),
+                    i -> settings.setGraphics(i == 2 ? Settings.Graphics.GPU : Settings.Graphics.values()[i], i == 2));
+        } else {
+            choose("Graphics", android12 ? names : Arrays.copyOf(names, 2), settings.graphics().ordinal(),
+                    i -> settings.setGraphics(Settings.Graphics.values()[i], false));
+        }
     }
 
     private void confirmReset() {
@@ -340,6 +404,9 @@ public final class MainActivity extends Activity {
 
     private void log(String line) {
         Log.i("UmlApp", line);
-        runOnUiThread(() -> output.append(line + "\n"));
+        runOnUiThread(() -> {
+            output.setVisibility(View.VISIBLE);
+            output.append(line + "\n");
+        });
     }
 }

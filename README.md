@@ -521,6 +521,13 @@ path containing another matching kernel and stub to test those instead.
   them unmodified. The app offers this as Alpine Linux. `linux/init.sh` starts it.
   With `uml_desktop=gpu`, virtio-gpu brings the monitor instead, and `gpu_device` copies each
   finished picture to the app's screen. The app uses this for Alpine with **Graphics: GPU**.
+  Alpine also offers **Graphics: Shared GPU buffers**. The GPU helper and screen share
+  three Android hardware buffers, using the same latest-frame mailbox as CPU frames.
+  A GPU blit copies the scanout texture into a slot and a second blit presents it
+  to the window. Both sides wait for GPU completion before recycling slots. This
+  avoids CPU readback on compatible frames, not all GPU copies. Unsupported frames
+  and devices fall back to the shared CPU framebuffer. The graphics check measures
+  the first blit, not end-to-end display latency.
   An animated page in Firefox showed 16-59 frames per second this way on a Galaxy S24 FE, and
   4-14 on the CPU.
 - `bash probe.sh --maps`: uses more pages than the host allows mappings per process

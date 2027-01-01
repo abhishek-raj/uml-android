@@ -59,6 +59,7 @@ final class Guest {
     private volatile boolean mounted, booted, stopRequested;
     private volatile Thread worker;
     private long frame;
+    private long buffers;
     private int signal = -1;
     private long generation;
     private boolean rendering;
@@ -205,8 +206,29 @@ final class Guest {
             network[1] = -1;
             Settings.Graphics graphics = settings.graphics();
             if (graphics == Settings.Graphics.GPU) {
-                gpu = image.alpine() ? Gpu.start(context, image.dir, frameFd, signal)
-                        : Gpu.start(context, image.dir);
+                if (settings.sharedGpu()) {
+                    int[] pair = Native.pair();
+                    long shared = 0;
+                    try {
+                        shared = Native.shareBuffers(pair[0]);
+                        if (shared != 0) gpu = Gpu.start(context, image.dir, frameFd, signal, pair[1]);
+                        if (gpu != null) {
+                            synchronized (frameLock) {
+                                buffers = shared;
+                            }
+                            shared = 0;
+                        }
+                    } finally {
+                        if (shared != 0) Native.releaseBuffers(shared);
+                        Native.close(pair[0]);
+                        Native.close(pair[1]);
+                    }
+                    if (gpu == null) notice = "Shared buffers unavailable. Using regular GPU mode.";
+                }
+                if (gpu == null) {
+                    gpu = image.alpine() ? Gpu.start(context, image.dir, frameFd, signal)
+                            : Gpu.start(context, image.dir);
+                }
                 if (gpu == null) {
                     graphics = Settings.Graphics.FAST;
                     notice = "The GPU could not start, so " + image.release
@@ -311,6 +333,8 @@ final class Guest {
                     generation++;
                 }
                 if (frame != 0) Native.unmap(frame);
+                if (buffers != 0) Native.releaseBuffers(buffers);
+                buffers = 0;
                 frame = 0;
             }
             if (frameFd >= 0) Native.close(frameFd);
@@ -467,17 +491,31 @@ final class Guest {
             session = generation;
             rendering = true;
         }
+        long display = 0;
+        boolean fallback = false;
         try (ParcelFileDescriptor ready = waitFd) {
             boolean again = true;
             while (!Thread.currentThread().isInterrupted()) {
                 synchronized (frameLock) {
                     if (generation != session || !surface.isValid()) return;
-                    again = !Native.present(surface, frame, again);
+                    // Android's tagged native pointers can be negative Java longs.
+                    if (buffers != 0 && display == 0 && !fallback) {
+                        display = Native.openDisplay(surface, buffers);
+                        fallback = display == 0;
+                    }
+                    if (display != 0 && !Native.drawDisplay(display, frame, again)) {
+                        Native.closeDisplay(display);
+                        display = 0;
+                        fallback = true;
+                        again = true;
+                    }
+                    again = display == 0 && !Native.present(surface, frame, buffers, again);
                 }
                 if (again) Thread.sleep(16); // retry a failed window lock, not an idle display
                 else if (!Thread.currentThread().isInterrupted()) Native.awaitFrame(ready.getFd());
             }
         } finally {
+            if (display != 0) Native.closeDisplay(display);
             synchronized (frameLock) {
                 rendering = false;
                 frameLock.notifyAll();

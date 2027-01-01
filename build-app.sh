@@ -40,7 +40,7 @@ install -m755 build/binder/libvmlinux.so build/binder/libuml-stub.so "$lib/"
 install -m755 build/passt/passt "$lib/libpasst.so"
 clang --target=aarch64-linux-android29 --sysroot="$ndk/sysroot" \
     -L"$ndk/lib/clang/18/lib/linux/aarch64" -shared -fPIC -O2 -Wall -Wextra -Werror \
-    -Wl,-z,max-page-size=16384 app/native.c -landroid -o "$lib/libumlapp.so"
+    -Wl,-z,max-page-size=16384 app/native.c -landroid -llog -lEGL -lGLESv3 -lnativewindow -o "$lib/libumlapp.so"
 bash build-virgl.sh
 install -m755 build/virgl/libvirglrenderer.so "$lib/"
 install -m755 build/virgl/gpu_device "$lib/libuml-gpu-device.so"

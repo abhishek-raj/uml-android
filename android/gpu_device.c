@@ -1,5 +1,5 @@
 /* A virtio-gpu for one UML guest, drawn by the phone's GPU:
- * gpu_device LIBRARY SOCKET [SCREEN READY]
+ * gpu_device LIBRARY SOCKET [SCREEN READY [BUFFER_SOCKET]]
  *
  * UML connects to SOCKET and speaks vhost-user: it passes a descriptor for the
  * guest's memory, so commands and pictures are read there without copying them
@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "uml_mailbox.h"
 #include "virgl.h"
+#include "scanout.h"
 
 /* Guest apps choose the command size, and it arrives in 4 KiB pieces. */
 enum { QUEUES = 2, MAX_RING = 1024, MAX_COMMAND = 16 << 20, MAX_PARTS = MAX_COMMAND / 4096 + 8 };
@@ -87,6 +88,7 @@ static uint32_t last_fence;
 /* The monitor. */
 static uint8_t *screen;
 static int ready = -1;
+static GLuint slots[3];
 static uint32_t shown; /* the resource that the guest chose to show */
 static struct virtio_gpu_rect view;
 
@@ -253,30 +255,46 @@ static uint32_t submit(struct request *request, struct virtio_gpu_cmd_submit *co
         ? VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER : VIRTIO_GPU_RESP_OK_NODATA;
 }
 
-/* Copies the shown picture to the app's back frame and hands that over, like uml_display.c. */
+/* Publish the same slot number for either a hardware buffer or a CPU frame. */
 static uint32_t show(void) {
-    static uint32_t picture[UML_WIDTH * UML_HEIGHT];
     static unsigned back = UML_BACK;
     struct uml_mailbox *box = (void *)screen;
     uint32_t *frame = (void *)(screen + UML_HEADER + back * UML_FRAME_SIZE);
+    unsigned old;
+    box->hardware[back] = 0;
     if (shown) {
         struct virgl_renderer_resource_info info;
         if (virgl.resource_get_info(shown, &info)) return VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
+        if (slots[back] && !__atomic_load_n(&box->disable_hardware, __ATOMIC_ACQUIRE) &&
+            info.tex_id && !view.x && !view.y && info.width == UML_WIDTH && info.height == UML_HEIGHT &&
+            (info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM ||
+             info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM ||
+             info.virgl_format == VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM ||
+             info.virgl_format == VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM)) {
+            if (copy_texture(info.tex_id, slots[back], 0, 0, UML_WIDTH, UML_HEIGHT,
+                             info.flags & VIRTIO_GPU_RESOURCE_FLAG_Y_0_TOP)) {
+                box->hardware[back] = 1;
+                goto publish;
+            }
+            printf("Shared GPU blit failed; using CPU readback\n");
+            __atomic_store_n(&box->disable_hardware, 1, __ATOMIC_RELEASE);
+        }
         bool swap = info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM ||
                     info.virgl_format == VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
         struct virgl_box area = {view.x, view.y, 0, UML_WIDTH, UML_HEIGHT, 1};
-        struct iovec to = {picture, sizeof(picture)};
+        struct iovec to = {frame, UML_FRAME_SIZE};
         if (virgl.transfer_read_iov(shown, 0, 0, UML_WIDTH * 4, 0, &area, 0, &to, 1))
             return VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
         for (int i = 0; i < UML_WIDTH * UML_HEIGHT; ++i) {
-            uint32_t p = picture[i];
+            uint32_t p = frame[i];
             if (swap) p = (p & 0xff00) | (p & 0xff) << 16 | (p >> 16 & 0xff);
             frame[i] = p | 0xff000000;
         }
     } else {
         memset(frame, 0, UML_FRAME_SIZE);
     }
-    unsigned old = __atomic_exchange_n(&box->middle, back | UML_DIRTY, __ATOMIC_ACQ_REL);
+publish:
+    old = __atomic_exchange_n(&box->middle, back | UML_DIRTY, __ATOMIC_ACQ_REL);
     back = (old & ~UML_DIRTY) < 3 ? old & ~UML_DIRTY : UML_BACK;
     if (!(old & UML_DIRTY)) while (eventfd_write(ready, 1) && errno == EINTR) {}
     return VIRTIO_GPU_RESP_OK_NODATA;
@@ -644,8 +662,8 @@ static bool control(int socket) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc != 3 && argc != 5) return 2;
-    if (argc == 5) {
+    if (argc != 3 && argc != 5 && argc != 6) return 2;
+    if (argc >= 5) {
         screen = mmap(NULL, UML_VIDEO_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(argv[3]), 0);
         if (screen == MAP_FAILED) stop("cannot open the screen: %s", strerror(errno));
         ready = atoi(argv[4]);
@@ -656,6 +674,23 @@ int main(int argc, char **argv) {
         (int)sizeof(address.sun_path)) stop("the socket path is too long");
     for (int i = 0; i < QUEUES; ++i) queues[i].kick = queues[i].call = -1;
     virgl_start(argv[1], VIRGL_RENDERER_THREAD_SYNC, on_fence);
+    if (argc == 6) {
+        int channel = atoi(argv[5]);
+        virgl.force_ctx_0();
+        for (int i = 0; i < 3; ++i) {
+            AHardwareBuffer *buffer = NULL;
+            if (!AHardwareBuffer_recvHandleFromUnixSocket(channel, &buffer)) {
+                slots[i] = import_slot(buffer);
+                AHardwareBuffer_release(buffer);
+            }
+            if (!slots[i]) {
+                printf("Shared GPU buffers unavailable; using CPU readback\n");
+                memset(slots, 0, sizeof(slots));
+                break;
+            }
+        }
+        close(channel);
+    }
     int fence_fd = virgl.get_poll_fd();
     int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     unlink(address.sun_path);

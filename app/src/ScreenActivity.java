@@ -42,7 +42,7 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
             return insets;
         });
         SurfaceView display = new SurfaceView(this);
-        display.setContentDescription("Android guest screen");
+        display.setContentDescription(guest.selected().release + " screen");
         // Let the phone's compositor scale a guest-sized buffer, not the CPU.
         display.getHolder().setFormat(PixelFormat.RGBA_8888);
         display.getHolder().setFixedSize(Guest.WIDTH, Guest.HEIGHT);
@@ -60,13 +60,18 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         });
         root.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout bar = new LinearLayout(this);
+        bar.setBackgroundColor(0xff192231);
         String[] names = {"Back", "Home", "Recents", "Wake"};
         String[] keys = {"BACK", "HOME", "APP_SWITCH", "WAKEUP"};
         for (int i = 0; i < keys.length; i++) {
+            if (guest.selected().alpine() && keys[i].equals("APP_SWITCH")) continue;
             String key = keys[i];
             Button button = new Button(this);
-            button.setText(names[i]);
+            button.setText(guest.selected().alpine() && key.equals("HOME") ? "Apps" : names[i]);
             button.setAllCaps(false);
+            button.setTextColor(0xff76e2c5);
+            button.setBackgroundResource(android.R.drawable.list_selector_background);
+            button.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
             button.setOnClickListener(v -> guest.input(key));
             bar.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         }
