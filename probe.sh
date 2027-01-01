@@ -18,6 +18,10 @@ fetch() {
     echo "$2  $1" | sha256sum -c -
     chmod 700 "$1"
 }
+if [[ ${1:-} == --threads && ${2:-} == --parallel ]]; then
+    UML_DIR=$work/parallel
+    [[ -x $UML_DIR/libvmlinux.so ]] || { echo "Run bash build-kernel.sh --parallel-probe first." >&2; exit 1; }
+fi
 if [[ -z ${UML_DIR:-} && -x $work/binder/libvmlinux.so ]]; then
     UML_DIR=$work/binder
 fi
@@ -84,7 +88,14 @@ if [[ ${1:-} == --reclaim ]]; then
 fi
 if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
-    --threads) UML_CPUS=${UML_CPUS:-2}; args=(-- "$1") ;;
+    --threads)
+        UML_CPUS=${UML_CPUS:-2}
+        args=(-- "$1")
+        if [[ ${2:-} == --parallel ]]; then
+            disk=(uml_parallel_probe=1)
+            args+=(--parallel)
+            export UML_RAM_MEMFD=1
+        fi ;;
     --jit|--clock|--ashmem|--bpf|--uffd|--maps|--zram) args=(-- "$1") ;;
 esac
 if [[ ${1:-} == --bench ]]; then
@@ -108,7 +119,10 @@ timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "u
     "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
 grep -q 'probe: Binder PASS' boot.log
-if [[ ${1:-} == --threads ]]; then grep -q 'probe: threads PASS' boot.log; fi
+if [[ ${1:-} == --threads ]]; then
+    grep -q 'probe: threads PASS' boot.log
+    if [[ ${2:-} == --parallel ]]; then grep -q 'parallel probe: two execution lanes ready' boot.log; fi
+fi
 if [[ ${1:-} == --root-disk ]]; then grep -q 'Mounted root (ext4 filesystem)' boot.log; fi
 if [[ ${1:-} == --shm ]]; then
     grep -q 'probe: display PASS' boot.log

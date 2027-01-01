@@ -5,6 +5,8 @@ Android phone. Boot ReDroid 12 or experimental ReDroid 16 in a native SurfaceVie
 or a local browser, run a headless boot test, or use a small static `/init` probe.
 None replaces the phone's kernel.
 
+See the [development roadmap](ROADMAP.md) for priorities, difficulty estimates and completion status.
+
 ## Credits and source provenance
 
 - **Linux and User-Mode Linux contributors**, and **Oleksii Zakharov
@@ -530,6 +532,21 @@ path containing another matching kernel and stub to test those instead.
 
 ## What the probes establish
 
+- `bash probe.sh --threads`: compares one worker with two processes and
+  two threads pinned to separate guest CPUs. It checks the results, TLS and
+  repeated replacement of a shared virtual address. Timing is a quick sample,
+  not a guaranteed speedup.
+- `bash build-kernel.sh --parallel-probe` then `bash probe.sh --threads --parallel`:
+  builds a separate test kernel in `build/parallel` and checks 8,192 atomic
+  handoffs between the two guest threads. Only the disposable init process
+  gets a second execution context. Each context has its own register state and
+  signal stack. Both receive mappings of the same guest physical pages.
+  **Do not use this kernel with apps or persistent disks.** The prototype
+  does not yet synchronously invalidate mappings on a running peer, and
+  worker failure handling is incomplete. The normal kernel and APK don't
+  include the experiment. A failed build with `.parallel-active` left in
+  `build/native` requires checking and reversing the experimental patch in
+  the cached tree before clearing the marker.
 - `bash probe.sh`: boot with 128 MiB of guest RAM, mount BinderFS and query
   `BINDER_VERSION` on `binder`, `hwbinder` and `vndbinder`. Protocol 8 was
   observed on all three. This does not test Android framework startup or

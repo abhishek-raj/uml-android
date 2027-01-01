@@ -93,12 +93,107 @@ static int probe_pair(long long single, uint64_t expected, int processes) {
     return munmap(p, sizeof(*p));
 }
 
-static int probe_threads(void) {
+struct mapping_test {
+    pthread_barrier_t step;
+    volatile unsigned *page;
+    atomic_int failed;
+};
+
+static _Thread_local volatile int thread_marker;
+
+static void *check_mappings(void *arg) {
+    struct mapping_test *test = arg;
+    thread_marker = 234;
+    for (unsigned i = 1; i <= 48; i++) {
+        pthread_barrier_wait(&test->step);
+        if (*test->page != i || thread_marker != 234) atomic_store(&test->failed, 1);
+        *test->page = i + 100;
+        pthread_barrier_wait(&test->step);
+    }
+    return NULL;
+}
+
+static int thread_mappings(void) {
+    struct mapping_test test = {};
+    thread_marker = 123;
+    test.page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (test.page == MAP_FAILED || pthread_barrier_init(&test.step, NULL, 2)) return 1;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, check_mappings, &test)) return 1;
+    for (unsigned i = 1; i <= 48; i++) {
+        void *addr = (void *)test.page;
+        if (mmap(addr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                 -1, 0) != addr) {
+            perror("probe: fixed remap");
+            reboot(RB_POWER_OFF);
+            _exit(1);
+        }
+        if (*test.page) atomic_store(&test.failed, 1);
+        *test.page = i;
+        pthread_barrier_wait(&test.step);
+        pthread_barrier_wait(&test.step);
+        if (*test.page != i + 100 || thread_marker != 123) atomic_store(&test.failed, 1);
+        if (mprotect(addr, 4096, PROT_NONE)) atomic_store(&test.failed, 1);
+    }
+    if (pthread_join(thread, NULL)) return 1;
+    pthread_barrier_destroy(&test.step);
+    munmap((void *)test.page, 4096);
+    return atomic_load(&test.failed);
+}
+
+struct relay {
+    atomic_uint turn;
+    atomic_int abort;
+};
+
+/* Only userspace atomics between handoffs. A time-sliced stub cannot complete
+ * thousands of alternating turns within a few scheduler ticks. */
+static void *relay_worker(void *arg) {
+    struct relay *r = arg;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(1, &set);
+    if (sched_setaffinity(0, sizeof(set), &set)) {
+        atomic_store(&r->abort, 1);
+        return NULL;
+    }
+    for (unsigned i = 1; i < 8192; i += 2) {
+        while (atomic_load(&r->turn) != i)
+            if (atomic_load(&r->abort)) return NULL;
+        atomic_store(&r->turn, i + 1);
+    }
+    return NULL;
+}
+
+static int probe_overlap(void) {
+    pthread_t thread;
+    struct relay r = {};
+    if (pthread_create(&thread, NULL, relay_worker, &r)) return 1;
+    long long deadline = now_ns() + 1000000000;
+    unsigned spins = 0;
+    for (unsigned i = 0; i < 8192; i += 2) {
+        while (atomic_load(&r.turn) != i) {
+            if (atomic_load(&r.abort) || (!(++spins & 65535) && now_ns() >= deadline)) {
+                atomic_store(&r.abort, 1);
+                goto done;
+            }
+        }
+        atomic_store(&r.turn, i + 1);
+    }
+done:
+    if (pthread_join(thread, NULL)) return 1;
+    printf("probe: %u atomic handoffs\n", atomic_load(&r.turn));
+    return atomic_load(&r.turn) != 8192;
+}
+
+static int probe_threads(int parallel) {
     atomic_uint ready = 3;
     struct cpu_worker single = {.cpu = 0, .ready = &ready};
     compute(&single);
     if (!single.elapsed) return 1;
-    return probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0);
+    if (probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0))
+        return 1;
+    return thread_mappings() || (parallel && probe_overlap());
 }
 
 static void benchmark(void) {
@@ -764,7 +859,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--threads"))
-            printf("probe: threads %s\n", probe_threads() ? "FAIL" : "PASS");
+            printf("probe: threads %s\n", probe_threads(argc > 2 && !strcmp(argv[2], "--parallel"))
+                    ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--uffd"))
             printf("probe: userfaultfd %s\n", probe_uffd() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--maps"))

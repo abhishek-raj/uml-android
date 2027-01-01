@@ -1,0 +1,261 @@
+--- a/arch/um/kernel/skas/mmu.c
++++ b/arch/um/kernel/skas/mmu.c
+@@ -17,4 +17,7 @@
+ #include <skas.h>
+ #include <stub-data.h>
++#include <init.h>
++#include <linux/rwsem.h>
++#include <asm/tlbflush.h>
+ 
+ /* Ensure the stub_data struct covers the allocated area */
+@@ -24,4 +27,63 @@
+ static struct list_head mm_list;
+ 
++/* Disposable initramfs experiment only: one extra lane for init's workers.
++ * A different stub needs its own signal stack, futex, fd queue and register
++ * state, but maps the same pages of UML physical memory. */
++static bool parallel_probe;
++static struct mm_context worker;
++static struct mm_id *primary;
++static DECLARE_RWSEM(lanes);
++
++struct mm_id *uml_peer(struct mm_id *id);
++struct mm_id *uml_execution_id(struct mm_id *id);
++void uml_enter_userspace(struct mm_id *id);
++void uml_leave_userspace(struct mm_id *id);
++
++static int __init parallel_setup(char *arg, int *add)
++{
++	*add = 0;
++	return kstrtobool(arg, &parallel_probe);
++}
++__uml_setup("uml_parallel_probe=", parallel_setup,
++"uml_parallel_probe=1\n    Test two execution lanes for the disposable init process.\n\n");
++
++struct mm_id *uml_peer(struct mm_id *id)
++{
++	return id == READ_ONCE(primary) ? &worker.id : NULL;
++}
++
++struct mm_id *uml_execution_id(struct mm_id *id)
++{
++	return uml_peer(id) && current->pid != 1 ? &worker.id : id;
++}
++
++void uml_enter_userspace(struct mm_id *id)
++{
++	struct mm_struct *mm = current->mm;
++
++	if (&mm->context.id != READ_ONCE(primary)) {
++		enter_turnstile(id);
++		um_tlb_sync(mm);
++		return;
++	}
++	/* Queue both copies before either lane consumes its syscall batch.
++	 * This does not yet force an in-flight peer out on TLB invalidation. */
++	down_read(&lanes);
++	if (READ_ONCE(mm->context.sync_tlb_range_to)) {
++		up_read(&lanes);
++		down_write(&lanes);
++		um_tlb_sync(mm);
++		downgrade_write(&lanes);
++	}
++	enter_turnstile(id);
++}
++
++void uml_leave_userspace(struct mm_id *id)
++{
++	exit_turnstile(id);
++	if (&current->mm->context.id == READ_ONCE(primary))
++		up_read(&lanes);
++}
++
+ struct mutex *__get_turnstile(struct mm_id *mm_id)
+ {
+@@ -84,7 +146,23 @@
+ 	unmap(new_id, 0, STUB_START);
+ 
++	if (parallel_probe && using_seccomp && task == current && current->pid == 1 && !primary) {
++		mutex_init(&worker.turnstile);
++		worker.id.stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
++		if (!worker.id.stack)
++			panic("parallel probe: no stub stack");
++		scoped_guard(spinlock_irqsave, &mm_list_lock)
++			list_add(&worker.list, &mm_list);
++		if (start_userspace(&worker.id))
++			panic("parallel probe: cannot start worker");
++		unmap(&worker.id, 0, STUB_START);
++		WRITE_ONCE(primary, new_id);
++		pr_info("parallel probe: two execution lanes ready\n");
++	}
++
+ 	return 0;
+ 
+  out_free:
++	scoped_guard(spinlock_irqsave, &mm_list_lock)
++		list_del(&mm->context.list);
+ 	free_pages(new_id->stack, ilog2(STUB_DATA_PAGES));
+  out:
+@@ -128,4 +206,16 @@
+ 	struct mm_context *mmu = &mm->context;
+ 
++	if (&mmu->id == READ_ONCE(primary)) {
++		WRITE_ONCE(primary, NULL);
++		scoped_guard(spinlock_irqsave, &mm_list_lock)
++			list_del(&worker.list);
++		if (worker.id.pid > 0)
++			os_kill_ptraced_process(worker.id.pid, 1);
++		if (worker.id.sock)
++			os_close_file(worker.id.sock);
++		free_pages(worker.id.stack, ilog2(STUB_DATA_PAGES));
++		memset(&worker, 0, sizeof(worker));
++	}
++
+ 	/*
+ 	 * If init_new_context wasn't called, this will be
+--- a/arch/um/kernel/skas/process.c
++++ b/arch/um/kernel/skas/process.c
+@@ -51,4 +51,6 @@
+ }
+ 
++extern struct mm_id *uml_execution_id(struct mm_id *id);
++
+ struct mm_id *current_mm_id(void)
+ {
+@@ -56,5 +58,5 @@
+ 		return NULL;
+ 
+-	return &current->mm->context.id;
++	return uml_execution_id(&current->mm->context.id);
+ }
+ 
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -26,4 +26,19 @@
+ };
+ 
++extern struct mm_id *uml_peer(struct mm_id *id);
++
++static int mirror_map(struct mm_id *id, unsigned long addr, unsigned long len,
++		      int prot, int fd, unsigned long long offset)
++{
++	int err = map(id, addr, len, prot, fd, offset);
++	return err ?: map(uml_peer(id), addr, len, prot, fd, offset);
++}
++
++static int mirror_unmap(struct mm_id *id, unsigned long addr, unsigned long len)
++{
++	int err = unmap(id, addr, len);
++	return err ?: unmap(uml_peer(id), addr, len);
++}
++
+ static int kern_map(struct mm_id *mm_idp,
+ 		    unsigned long virt, unsigned long len, int prot,
+@@ -175,4 +190,7 @@
+ 		ops.mmap = kern_map;
+ 		ops.unmap = kern_unmap;
++	} else if (uml_peer(ops.mm_idp)) {
++		ops.mmap = mirror_map;
++		ops.unmap = mirror_unmap;
+ 	} else {
+ 		ops.mmap = map;
+--- a/arch/um/kernel/smp.c
++++ b/arch/um/kernel/smp.c
+@@ -21,4 +21,5 @@
+ #include <kern.h>
+ #include <os.h>
++#include <skas.h>
+ #include <smp.h>
+ 
+@@ -67,5 +68,5 @@
+ 
+ 	if (current->mm)
+-		os_alarm_process(current->mm->context.id.pid);
++		os_alarm_process(current_mm_id()->pid);
+ 
+ 	switch (vector) {
+--- a/arch/um/kernel/time.c
++++ b/arch/um/kernel/time.c
+@@ -20,4 +20,5 @@
+ #include <kern_util.h>
+ #include <os.h>
++#include <skas.h>
+ #include <linux/delay.h>
+ #include <linux/time-internal.h>
+@@ -874,5 +875,5 @@
+ 	    time_travel_mode != TT_MODE_EXTERNAL &&
+ 	    get_current()->mm)
+-		os_alarm_process(get_current()->mm->context.id.pid);
++		os_alarm_process(current_mm_id()->pid);
+ 
+ 	evt->event_handler(evt);
+--- a/arch/um/kernel/reboot.c
++++ b/arch/um/kernel/reboot.c
+@@ -18,4 +18,6 @@
+ EXPORT_SYMBOL(pm_power_off);
+ 
++extern struct mm_id *uml_peer(struct mm_id *id);
++
+ static void kill_off_processes(void)
+ {
+@@ -26,4 +28,6 @@
+ 	for_each_process(p) {
+ 		struct task_struct *t;
++		struct mm_id *peer;
++		int peer_pid;
+ 
+ 		t = find_lock_task_mm(p);
+@@ -31,5 +35,9 @@
+ 			continue;
+ 		pid = t->mm->context.id.pid;
++		peer = uml_peer(&t->mm->context.id);
++		peer_pid = peer ? peer->pid : -1;
+ 		task_unlock(t);
++		if (peer_pid > 0)
++			os_kill_ptraced_process(peer_pid, 1);
+ 		os_kill_ptraced_process(pid, 1);
+ 	}
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -832,4 +832,7 @@
+ }
+ 
++extern void uml_enter_userspace(struct mm_id *id);
++extern void uml_leave_userspace(struct mm_id *id);
++
+ void userspace(struct uml_pt_regs *regs)
+ {
+@@ -850,5 +853,5 @@
+ 		 * executing stub system calls (mmap and munmap).
+ 		 */
+-		enter_turnstile(mm_id);
++		uml_enter_userspace(mm_id);
+ 
+ 		/*
+@@ -877,5 +880,4 @@
+ 		time_travel_print_bc_msg();
+ 
+-		current_mm_sync();
+ 
+ 		/* A batch that was sent early, because it was full, failed. */
+@@ -912,5 +914,5 @@
+ 					fatal_sigsegv();
+ 				}
+-				exit_turnstile(mm_id);
++				uml_leave_userspace(mm_id);
+ 				continue;
+ 			}
+@@ -958,5 +960,5 @@
+ 				err = evict_stub_maps(mm_id);
+ 				if (!err) {
+-					exit_turnstile(mm_id);
++					uml_leave_userspace(mm_id);
+ 					continue;
+ 				}
+@@ -1187,5 +1189,5 @@
+ 		}
+ 
+-		exit_turnstile(mm_id);
++		uml_leave_userspace(mm_id);
+ 
+ 		UPT_SYSCALL_NR(regs) = -1; /* Assume: It's not a syscall */

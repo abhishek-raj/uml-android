@@ -16,6 +16,14 @@ else
     mkdir -p "$work"
 fi
 cd "$work"
+if [[ ${1:-} != --check-patches ]]; then
+    exec 8>kernel-build.lock
+    flock -n 8 || { echo "Another kernel build is using $work." >&2; exit 1; }
+    if [[ -f .parallel-active ]]; then
+        echo "Interrupted parallel probe build. Restore the patched sources before continuing." >&2
+        exit 1
+    fi
+fi
 if [[ ! -f .patched ]]; then
     mkdir -p linux haven
     curl -fsSL "https://codeload.github.com/abhishek-raj/uml-transport/tar.gz/$transport" |
@@ -32,7 +40,8 @@ if [[ ! -f .patched ]]; then
                     arch/um/os-Linux/smp.c \
                     arch/arm64/um/asm/processor.h arch/arm64/um/signal.c \
                     arch/um/include/shared/skas/mm_id.h arch/um/kernel/skas/mmu.c arch/um/kernel/trap.c \
-                    arch/um/os-Linux/skas/mem.c; do
+                    arch/um/kernel/skas/process.c arch/um/kernel/tlb.c arch/um/kernel/time.c \
+                    arch/um/kernel/smp.c arch/um/kernel/reboot.c arch/um/os-Linux/skas/mem.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
         done
@@ -117,7 +126,15 @@ install -C -m644 "$base/android/uml_desktop.c" linux/arch/um/drivers/uml_desktop
 install -C -m644 "$base/android/uml_sound.c" linux/arch/um/drivers/uml_sound.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h
 if [[ ${1:-} == --check-patches ]]; then
+    patch --dry-run --batch --forward -F0 -d linux -p1 < "$base/android/uml-parallel-probe.patch"
     exit 0
+fi
+if [[ ${1:-} == --parallel-probe ]]; then
+    experiment=$base/android/uml-parallel-probe.patch
+    patch --dry-run --batch --forward -F0 -d linux -p1 < "$experiment"
+    touch .parallel-active
+    patch --batch --forward -F0 -d linux -p1 < "$experiment"
+    trap 'patch --batch -R -F0 -d linux -p1 < "$experiment" && rm -f .parallel-active' EXIT
 fi
 export TREE="$work/linux" O="$work/out" ART="$work/artifacts"
 mkdir -p "$O" "$ART"
@@ -152,6 +169,15 @@ python3 "$work/check-syscalls.py" "$ART/linux-bionic"
 while IFS= read -r setting; do
     grep -Fxq "$setting" "$O/.config" || { echo "Missing: $setting" >&2; exit 1; }
 done < <(grep -hv '^# [^C]' "$base/binder.config" "$base/network.config" "$base/gpu.config")
+if [[ ${1:-} == --parallel-probe ]]; then
+    install -Dm755 "$ART/linux-bionic" "$base/build/parallel/libvmlinux.so"
+    install -Dm755 "$ART/stub_exe_bionic" "$base/build/parallel/libuml-stub.so"
+    exit 0
+fi
+if grep -aq 'uml_parallel_probe=' "$ART/linux-bionic"; then
+    echo "Refusing to package an experimental parallel kernel." >&2
+    exit 1
+fi
 install -Dm755 "$ART/linux-bionic" "$base/build/binder/libvmlinux.so"
 install -Dm755 "$ART/stub_exe_bionic" "$base/build/binder/libuml-stub.so"
 install -m644 "$O/.config" "$base/build/binder/kernel.config"
