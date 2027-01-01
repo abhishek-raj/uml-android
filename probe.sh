@@ -130,7 +130,7 @@ timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "u
 grep -q 'probe: Binder PASS' boot.log
 if [[ ${1:-} == --threads ]]; then
     grep -q 'probe: threads PASS' boot.log
-    if [[ ${2:-} == --parallel ]]; then grep -q 'parallel probe: two execution lanes ready' boot.log; fi
+    if [[ ${2:-} == --parallel ]]; then grep -q 'parallel probe: execution lanes ready' boot.log; fi
 fi
 if [[ ${1:-} == --stub-loss ]]; then grep -q 'probe: stub loss PASS' boot.log; fi
 if [[ ${1:-} == --root-disk ]]; then grep -q 'Mounted root (ext4 filesystem)' boot.log; fi

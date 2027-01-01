@@ -540,14 +540,14 @@ path containing another matching kernel and stub to test those instead.
 - `bash build-kernel.sh --parallel-probe` then `bash probe.sh --threads --parallel`:
   builds a separate test kernel in `build/parallel` and checks 8,192 atomic
   handoffs between two guest threads, including after fork and exec. Each
-  address space gets a leader lane and a second lane shared by its other
-  threads. Each lane has its own host process, register state and signal stack.
-  Both receive mappings of the same guest physical pages. A missing second
-  lane falls back to serial execution, which will fail the handoff test.
-  **Do not use this kernel with apps or persistent disks.** The prototype
-  does not yet synchronously invalidate mappings on a running peer, and
-  worker failure handling is incomplete. The normal kernel and APK don't
-  include the experiment. A failed build with `.parallel-active` left in
+  multithreaded process gets one lane per guest CPU, created on first use; a
+  process with one thread uses a single lane. Each lane has its own host process,
+  register state and signal stack, and maps the same guest physical pages. If a
+  lane can't be created, threads share the first one, which can fail the
+  handoff test.
+  **Do not use this kernel with apps or persistent disks.** It has
+  only run the probes so far. The normal kernel and APK don't include the
+  experiment. A failed build with `.parallel-active` left in
   `build/native` requires checking and reversing the experimental patch in
   the cached tree before clearing the marker.
 - `bash probe.sh --stub-loss [--parallel]`: kills the host process of 30 busy

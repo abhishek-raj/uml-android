@@ -1,59 +1,61 @@
---- a/arch/um/include/asm/tlbflush.h
-+++ b/arch/um/include/asm/tlbflush.h
-@@ -32,4 +32,5 @@
- 
- extern int um_tlb_sync(struct mm_struct *mm);
-+extern void uml_flush_page(struct mm_struct *mm, unsigned long start, unsigned long end);
- 
- extern void flush_tlb_all(void);
-@@ -39,5 +40,5 @@
- 				  unsigned long address)
- {
--	um_tlb_mark_sync(vma->vm_mm, address, address + PAGE_SIZE);
-+	uml_flush_page(vma->vm_mm, address, address + PAGE_SIZE);
- }
- 
-@@ -45,5 +46,5 @@
- 				   unsigned long start, unsigned long end)
- {
--	um_tlb_mark_sync(vma->vm_mm, start, end);
-+	uml_flush_page(vma->vm_mm, start, end);
- }
- 
 --- a/arch/um/kernel/skas/mmu.c
 +++ b/arch/um/kernel/skas/mmu.c
-@@ -17,4 +17,10 @@
+@@ -18,7 +18,10 @@
  #include <skas.h>
  #include <stub-data.h>
-+#include <init.h>
-+#include <linux/rwsem.h>
+ #include <linux/percpu.h>
 +#include <linux/hashtable.h>
-+#include <linux/delay.h>
-+#include <linux/interrupt.h>
-+#include <asm/tlbflush.h>
++#include <init.h>
+ #include <asm/tlbflush.h>
++#include "lanes.h"
  
  /* Ensure the stub_data struct covers the allocated area */
-@@ -24,4 +30,128 @@
- static struct list_head mm_list;
+ static_assert(sizeof(struct stub_data) == STUB_DATA_PAGES * UM_KERN_PAGE_SIZE);
+@@ -47,6 +50,296 @@
+ static DEFINE_PER_CPU(struct mm_context *, running_context);
  
-+/* Disposable initramfs experiment only: one extra lane per address space.
-+ * A different stub needs its own signal stack, futex, fd queue and register
-+ * state, but maps the same pages of UML physical memory. */
-+static bool parallel_probe;
-+struct lane_pair {
+ /*
++ * Experiment: several execution lanes per address space (uml_parallel_probe=1).
++ *
++ * A lane is a stub process. Threads of one guest process can only run at the same
++ * time in different stubs, so a multithreaded process gets one for each guest CPU,
++ * created on first use. A process with one thread stays in the first lane, whose
++ * mappings would otherwise have to be rebuilt whenever it moves to another CPU.
++ *
++ * Page tables are the truth, and a lane works like a TLB:
++ *  - um_tlb_sync() maps a change in the lane that is about to run. The others only
++ *    note that they have to drop the range, and fault it in again if they need it.
++ *  - A flush makes every lane that runs guest code leave it, see stop_lanes().
++ *    A lane catches up with the page tables before it runs guest code again.
++ *
++ * drop[], nr and stale are protected by page_table_lock.
++ */
++#define LANE_DROPS 64
++
++struct uml_lane {
++	struct mm_context *ctx;
++	bool stale;		/* drop everything */
++	int nr;
++	struct {
++		unsigned long start, end;
++	} drop[LANE_DROPS];
++	struct mm_context own;	/* unused in the first lane */
++};
++
++struct lane_set {
 +	struct hlist_node node;
 +	struct rcu_head rcu;
 +	struct mm_id *primary;
-+	struct mm_context worker;
-+	struct rw_semaphore lanes;
++	struct mutex create;
++	struct uml_lane first;
++	struct uml_lane *lane[NR_CPUS];
 +};
-+static DEFINE_HASHTABLE(pairs, 6);
 +
-+struct mm_id *uml_peer(struct mm_id *id);
-+void uml_flush_page(struct mm_struct *mm, unsigned long start, unsigned long end);
-+struct mm_id *uml_execution_id(struct mm_id *id);
-+void uml_enter_userspace(struct mm_id *id);
-+void uml_leave_userspace(struct mm_id *id);
++static bool parallel_probe;
++static DEFINE_HASHTABLE(lane_sets, 8);
++
++static int init_stub(struct mm_context *mmu);
++static void destroy_stub(struct mm_context *mmu);
 +
 +static int __init parallel_setup(char *arg, int *add)
 +{
@@ -61,338 +63,681 @@
 +	return kstrtobool(arg, &parallel_probe);
 +}
 +__uml_setup("uml_parallel_probe=", parallel_setup,
-+"uml_parallel_probe=1\n    Test two execution lanes per address space.\n\n");
++"uml_parallel_probe=1\n    Experiment: run threads of one process at the same time.\n\n");
 +
-+/* The caller holds the owning mm alive. RCU protects traversal past other
-+ * address spaces being destroyed concurrently, including during timer IRQs. */
-+static struct lane_pair *lookup_pair(struct mm_id *id)
++/* The caller keeps the mm alive, and with it the set. RCU covers the others. */
++static struct lane_set *find_lanes(struct mm_id *id)
 +{
-+	struct lane_pair *pair;
++	struct lane_set *set;
 +
 +	if (!parallel_probe || !using_seccomp)
 +		return NULL;
 +	guard(rcu)();
-+	hash_for_each_possible_rcu(pairs, pair, node, (unsigned long)id)
-+		if (pair->primary == id)
-+			return pair;
++	hash_for_each_possible_rcu(lane_sets, set, node, (unsigned long)id)
++		if (set->primary == id)
++			return set;
 +	return NULL;
 +}
 +
-+struct mm_id *uml_peer(struct mm_id *id)
++bool uml_has_lanes(struct mm_struct *mm)
 +{
-+	struct lane_pair *pair = lookup_pair(id);
-+
-+	return pair ? &pair->worker.id : NULL;
++	return find_lanes(&mm->context.id);
 +}
 +
-+struct mm_id *uml_execution_id(struct mm_id *id)
++struct mm_id *uml_running_id(struct mm_id *id)
 +{
-+	struct mm_id *peer = uml_peer(id);
++	struct mm_context *ctx = this_cpu_read(running_context);
 +
-+	return peer && !thread_group_leader(current) ? peer : id;
++	return ctx ? &ctx->id : id;
 +}
 +
-+void uml_enter_userspace(struct mm_id *id)
++static int create_lanes(struct mm_id *id)
 +{
-+	struct mm_struct *mm = current->mm;
-+	struct lane_pair *pair = lookup_pair(&mm->context.id);
++	struct lane_set *set;
 +
-+	if (!pair) {
-+		enter_turnstile(id);
-+		um_tlb_sync(mm);
-+		return;
-+	}
-+	/* Queue both copies before either lane consumes its syscall batch.
-+	 * This does not yet force an in-flight peer out on TLB invalidation. */
-+	enter_turnstile(id);
-+	down_read(&pair->lanes);
-+	if (READ_ONCE(mm->context.sync_tlb_range_to)) {
-+		up_read(&pair->lanes);
-+		down_write(&pair->lanes);
-+		um_tlb_sync(mm);
-+		downgrade_write(&pair->lanes);
-+	}
++	if (!parallel_probe || !using_seccomp)
++		return 0;
++	set = kzalloc(sizeof(*set), GFP_KERNEL);
++	if (!set)
++		return -ENOMEM;
++	set->primary = id;
++	mutex_init(&set->create);
++	set->first.ctx = container_of(id, struct mm_context, id);
++	set->lane[0] = &set->first;
++	scoped_guard(spinlock_irqsave, &mm_list_lock)
++		hash_add_rcu(lane_sets, &set->node, (unsigned long)id);
++	pr_info_once("parallel probe: execution lanes ready\n");
++	return 0;
 +}
 +
-+void uml_leave_userspace(struct mm_id *id)
++static void destroy_lanes(struct mm_id *id)
 +{
-+	struct lane_pair *pair = lookup_pair(&current->mm->context.id);
-+
-+	if (pair)
-+		up_read(&pair->lanes);
-+	exit_turnstile(id);
-+}
-+
-+/* Invalidation may happen from the leader while the worker lane is executing
-+ * a long syscall-free userspace loop. A timer interrupt sends that lane back
-+ * to its handoff. We only wait if it owns its turnstile. */
-+void uml_invalidate(struct mm_struct *mm)
-+{
-+	struct lane_pair *pair;
-+	struct mm_id *target, *mine;
-+	struct mutex *lock;
++	struct lane_set *set = find_lanes(id);
 +	int i;
 +
-+	if (!mm || in_interrupt() || current->mm == NULL)
++	if (!set)
 +		return;
-+	pair = lookup_pair(&mm->context.id);
-+	if (!pair)
-+		return;
-+	mine = current_mm_id();
-+	target = mine == &pair->worker.id ? &mm->context.id : &pair->worker.id;
-+	if (target == mine) return;
-+	lock = __get_turnstile(target);
-+	if (mutex_trylock(lock)) {
-+		mutex_unlock(lock);
-+		return;
++	scoped_guard(spinlock_irqsave, &mm_list_lock)
++		hash_del_rcu(&set->node);
++	for (i = 1; i < NR_CPUS; i++) {
++		if (!set->lane[i])
++			continue;
++		destroy_stub(&set->lane[i]->own);
++		kfree(set->lane[i]);
 +	}
-+	os_alarm_process(target->pid);
-+	for (i = 0; i < 100; i++) {
-+		if (mutex_trylock(lock)) {
-+			um_tlb_sync(mm);
-+			mutex_unlock(lock);
-+			return;
-+		}
-+		if (i == 20 || i == 50)
-+			os_alarm_process(target->pid);
-+		msleep(1);
-+	}
-+	pr_warn("parallel probe: peer did not leave userspace for invalidation\n");
++	kfree_rcu(set, rcu);
 +}
 +
- struct mutex *__get_turnstile(struct mm_id *mm_id)
- {
-@@ -84,7 +214,37 @@
- 	unmap(new_id, 0, STUB_START);
- 
-+	if (parallel_probe && using_seccomp) {
-+		struct lane_pair *pair = kzalloc(sizeof(*pair), GFP_KERNEL);
++int uml_lane_pids(struct mm_id *id, int *pids)
++{
++	struct lane_set *set = find_lanes(id);
++	int i, nr = 0;
 +
-+		if (!pair)
-+			return 0;
-+		init_rwsem(&pair->lanes);
-+		pair->primary = new_id;
-+		mutex_init(&pair->worker.turnstile);
-+		pair->worker.id.stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
-+		if (!pair->worker.id.stack) {
-+			kfree(pair);
-+			return 0;
-+		}
-+		scoped_guard(spinlock_irqsave, &mm_list_lock)
-+			list_add(&pair->worker.list, &mm_list);
-+		if (start_userspace(&pair->worker.id) < 0) {
-+			scoped_guard(spinlock_irqsave, &mm_list_lock)
-+				list_del(&pair->worker.list);
-+			free_pages(pair->worker.id.stack, ilog2(STUB_DATA_PAGES));
-+			kfree(pair);
-+			return 0;
-+		}
-+		unmap(&pair->worker.id, 0, STUB_START);
-+		scoped_guard(spinlock_irqsave, &mm_list_lock)
-+			hash_add_rcu(pairs, &pair->node, (unsigned long)new_id);
-+		pr_info_once("parallel probe: two execution lanes ready\n");
++	if (!set) {
++		pids[0] = id->pid;
++		return 1;
 +	}
++	for (i = 0; i < NR_CPUS; i++) {
++		struct uml_lane *lane = smp_load_acquire(&set->lane[i]);
 +
- 	return 0;
++		if (lane)
++			pids[nr++] = lane->ctx->id.pid;
++	}
++	return nr;
++}
++
++static struct uml_lane *pick_lane(struct lane_set *set, int cpu)
++{
++	struct uml_lane *lane;
++
++	if (thread_group_empty(current))
++		return &set->first;
++	lane = smp_load_acquire(&set->lane[cpu]);
++	if (lane)
++		return lane;
++
++	guard(mutex)(&set->create);
++	lane = set->lane[cpu];
++	if (lane)
++		return lane;
++	lane = kzalloc(sizeof(*lane), GFP_KERNEL);
++	if (!lane)
++		return &set->first;
++	lane->ctx = &lane->own;
++	lane->stale = true;
++	if (init_stub(&lane->own)) {
++		kfree(lane);
++		return &set->first;
++	}
++	smp_store_release(&set->lane[cpu], lane);
++	return lane;
++}
++
++/* Called from um_tlb_sync() with page_table_lock held. */
++void uml_drop_in_other_lanes(unsigned long start, unsigned long len)
++{
++	struct lane_set *set = find_lanes(&current->mm->context.id);
++	struct mm_context *self = this_cpu_read(running_context);
++	int i;
++
++	for (i = 0; i < NR_CPUS; i++) {
++		struct uml_lane *lane = smp_load_acquire(&set->lane[i]);
++
++		if (!lane || lane->ctx == self || lane->stale)
++			continue;
++		if (lane->nr && lane->drop[lane->nr - 1].end == start) {
++			lane->drop[lane->nr - 1].end = start + len;
++		} else if (lane->nr == LANE_DROPS) {
++			lane->stale = true;
++			lane->nr = 0;
++		} else {
++			lane->drop[lane->nr].start = start;
++			lane->drop[lane->nr++].end = start + len;
++		}
++	}
++}
++
++static void lane_apply_drops(struct uml_lane *lane)
++{
++	struct mm_id *id = &lane->ctx->id;
++	int i;
++
++	if (lane->stale)
++		unmap(id, 0, STUB_START);
++	for (i = 0; i < lane->nr; i++)
++		unmap(id, lane->drop[i].start,
++		      lane->drop[i].end - lane->drop[i].start);
++	lane->stale = false;
++	lane->nr = 0;
++}
++
++/* uml_enter_userspace() for an address space with lanes. */
++static struct mm_id *enter_lane(struct lane_set *set, struct mm_struct *mm,
++				unsigned long fault)
++{
++	atomic_t *all_flushes = &mm->context.flushes;
++	struct mm_context *ctx;
++	struct uml_lane *lane;
++	bool refill = false;
++	int cpu, flushes;
++
++	for (;;) {
++		cpu = raw_smp_processor_id();
++		lane = pick_lane(set, cpu);
++		ctx = lane->ctx;
++		enter_turnstile(&ctx->id);
++		if (cpu == raw_smp_processor_id())
++			break;
++		exit_turnstile(&ctx->id);
++	}
++	this_cpu_write(running_context, ctx);
++
++	for (;;) {
++		flushes = atomic_read_acquire(all_flushes);
++		ctx->syncing = true;
++		scoped_guard(spinlock_irqsave, &mm->page_table_lock) {
++			lane_apply_drops(lane);
++			/* The page tables have it, so only this lane misses it. */
++			refill |= fault && uml_page_synced(mm, fault);
++		}
++		um_tlb_sync(mm);
++		scoped_guard(spinlock_irqsave, &mm->page_table_lock) {
++			lane_apply_drops(lane);
++			if (refill)
++				uml_map_around(mm, &ctx->id, fault);
++		}
++		ctx->syncing = false;
++		if (ctx->sync_failed)
++			fatal_sigsegv();
++
++		/* Pairs with stop_lanes(): it sees run_seq, or we see flushes. */
++		WRITE_ONCE(ctx->run_seq, ctx->run_seq + 1);
++		smp_mb();
++		if (atomic_read(all_flushes) == flushes)
++			return &ctx->id;
++		smp_store_release(&ctx->run_seq, ctx->run_seq + 1);
++	}
++}
++
++/* uml_stop_userspace() after it counted the flush. */
++static void stop_lanes(struct lane_set *set)
++{
++	unsigned int seq[NR_CPUS];
++	unsigned int spins = 0;
++	int i;
++
++	for (i = 0; i < NR_CPUS; i++) {
++		struct uml_lane *lane = smp_load_acquire(&set->lane[i]);
++
++		seq[i] = lane ? smp_load_acquire(&lane->ctx->run_seq) : 0;
++		if (seq[i] & 1)
++			os_alarm_process(READ_ONCE(lane->ctx->id.pid));
++	}
++	for (i = 0; i < NR_CPUS; i++) {
++		if (!(seq[i] & 1))
++			continue;
++		while (smp_load_acquire(&set->lane[i]->ctx->run_seq) == seq[i]) {
++			if (++spins % 256)
++				cpu_relax();
++			else
++				uml_host_yield();
++		}
++	}
++}
++
++/*
++ * The guest code of this CPU has to take part in membarrier() and the like, which
++ * the interrupt alone does not do: it only interrupts the kernel side.
++ */
++void uml_interrupt_guest(void)
++{
++	struct mm_context *ctx = this_cpu_read(running_context);
++	struct stub_data *data;
++
++	if (!ctx || !uml_stub_has_control(&ctx->id))
++		return;
++	/* The handover may be interrupted here, before it woke the stub. */
++	data = (void *)ctx->id.stack;
++	os_futex_wake(&data->futex);
++	while (READ_ONCE(ctx->id.pid) > 0 && uml_stub_has_control(&ctx->id))
++		uml_host_yield();
++}
++
++
++/*
+  * Returns the stub to run in, with its turnstile held and its mappings up to date.
+  * fault is the address of a fault that was just handled, or 0.
+  *
+@@ -56,8 +349,11 @@
+ {
+ 	struct mm_struct *mm = current->mm;
+ 	struct mm_context *ctx = &mm->context;
++	struct lane_set *set = find_lanes(&ctx->id);
+ 	int flushes;
+ 
++	if (set)
++		return enter_lane(set, mm, fault);
+ 	enter_turnstile(&ctx->id);
+ 	this_cpu_write(running_context, ctx);
+ 	for (;;) {
+@@ -127,9 +423,14 @@
+ void uml_stop_userspace(struct mm_struct *mm)
+ {
+ 	struct mm_context *ctx = &mm->context;
++	struct lane_set *set = find_lanes(&ctx->id);
+ 	unsigned int seq, spins = 0;
+ 
+ 	atomic_inc_return(&ctx->flushes);	/* full barrier */
++	if (set) {
++		stop_lanes(set);
++		return;
++	}
+ 	seq = smp_load_acquire(&ctx->run_seq);
+ 	if (!(seq & 1))
+ 		return;
+@@ -142,24 +443,16 @@
+ 	}
+ }
+ 
+-int init_new_context(struct task_struct *task, struct mm_struct *mm)
++static int init_stub(struct mm_context *mmu)
+ {
+-	struct mm_id *new_id = &mm->context.id;
++	struct mm_id *new_id = &mmu->id;
+ 	unsigned long stack = 0;
+ 	int ret = -ENOMEM;
+ 
+-	mutex_init(&mm->context.turnstile);
+-	mm->context.run_seq = 0;
+-	atomic_set(&mm->context.flushes, 0);
+-	mm->context.syncing = mm->context.sync_failed = false;
+-	spin_lock_init(&mm->context.sync_tlb_lock);
+-
+-	/*
+-	 * Fault-around detector starts cold: prefault_level is used as an
+-	 * array index in trap.c, so it must never be garbage.
+-	 */
+-	mm->context.prefault_next = 0;
+-	mm->context.prefault_level = 0;
++	mutex_init(&mmu->turnstile);
++	mmu->run_seq = 0;
++	atomic_set(&mmu->flushes, 0);
++	mmu->syncing = mmu->sync_failed = false;
+ 
+ 	stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
+ 	if (stack == 0) {
+@@ -174,7 +467,7 @@
+ 
+ 	scoped_guard(spinlock_irqsave, &mm_list_lock) {
+ 		/* Insert into list, used for lookups when the child dies */
+-		list_add(&mm->context.list, &mm_list);
++		list_add(&mmu->list, &mm_list);
+ 	}
+ 
+ 	ret = start_userspace(new_id);
+@@ -192,12 +485,34 @@
  
   out_free:
-+	scoped_guard(spinlock_irqsave, &mm_list_lock)
-+		list_del(&mm->context.list);
+ 	scoped_guard(spinlock_irqsave, &mm_list_lock)
+-		list_del(&mm->context.list);
++		list_del(&mmu->list);
  	free_pages(new_id->stack, ilog2(STUB_DATA_PAGES));
   out:
-@@ -124,8 +284,6 @@
+ 	return ret;
+ }
+ 
++int init_new_context(struct task_struct *task, struct mm_struct *mm)
++{
++	int ret;
++
++	spin_lock_init(&mm->context.sync_tlb_lock);
++
++	/*
++	 * Fault-around detector starts cold: prefault_level is used as an
++	 * array index in trap.c, so it must never be garbage.
++	 */
++	mm->context.prefault_next = 0;
++	mm->context.prefault_level = 0;
++
++	ret = init_stub(&mm->context);
++	if (ret)
++		return ret;
++	ret = create_lanes(&mm->context.id);
++	if (ret)
++		destroy_stub(&mm->context);
++	return ret;
++}
++
+ /*
+  * A stub that has been killed but not yet reaped, and the resources that
+  * cannot be released until the host says it is gone. destroy_context() cannot
+@@ -230,10 +545,8 @@
+ 	}
  }
  
 -void destroy_context(struct mm_struct *mm)
-+static void destroy_lane(struct mm_context *mmu)
++static void destroy_stub(struct mm_context *mmu)
  {
 -	struct mm_context *mmu = &mm->context;
 -
  	/*
  	 * If init_new_context wasn't called, this will be
-@@ -143,5 +301,5 @@
+ 	 * zero, resulting in a kill(0), which will result in the
+@@ -249,7 +562,7 @@
+ 	}
  
  	scoped_guard(spinlock_irqsave, &mm_list_lock)
 -		list_del(&mm->context.list);
 +		list_del(&mmu->list);
  
  	/*
-@@ -192,4 +350,17 @@
+ 	 * Killing a stub is cheap; waiting for it to die is not, and this path
+@@ -298,6 +611,12 @@
+ 	free_pages(mmu->id.stack, ilog2(STUB_DATA_PAGES));
  }
  
 +void destroy_context(struct mm_struct *mm)
 +{
-+	struct lane_pair *pair = lookup_pair(&mm->context.id);
-+
-+	if (pair) {
-+		scoped_guard(spinlock_irqsave, &mm_list_lock)
-+			hash_del_rcu(&pair->node);
-+		destroy_lane(&pair->worker);
-+		kfree_rcu(pair, rcu);
-+	}
-+	destroy_lane(&mm->context);
++	destroy_lanes(&mm->context.id);
++	destroy_stub(&mm->context);
 +}
 +
  static irqreturn_t mm_sigchld_irq(int irq, void* dev)
  {
+ 	struct mm_context *mm_context;
+--- /dev/null
++++ b/arch/um/kernel/skas/lanes.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* Experimental execution lanes, see mmu.c. */
++#ifndef __UM_LANES_H
++#define __UM_LANES_H
++
++#include <linux/types.h>
++
++struct mm_id;
++struct mm_struct;
++
++/* mmu.c */
++bool uml_has_lanes(struct mm_struct *mm);
++struct mm_id *uml_running_id(struct mm_id *id);
++int uml_lane_pids(struct mm_id *id, int *pids);
++void uml_drop_in_other_lanes(unsigned long start, unsigned long len);
++void uml_interrupt_guest(void);
++
++/* Also declared in os-Linux/skas/process.c, which cannot include this. */
++struct mm_id *uml_enter_userspace(unsigned long fault);
++void uml_leave_userspace(struct mm_id *id);
++
++/* tlb.c, with page_table_lock held */
++bool uml_page_synced(struct mm_struct *mm, unsigned long addr);
++void uml_map_around(struct mm_struct *mm, struct mm_id *id, unsigned long addr);
++
++/* os-Linux/skas/process.c */
++int uml_stub_has_control(struct mm_id *id);
++
++#endif
 --- a/arch/um/kernel/skas/process.c
 +++ b/arch/um/kernel/skas/process.c
-@@ -51,4 +51,6 @@
- }
+@@ -16,6 +16,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <kern_util.h>
++#include "lanes.h"
  
-+extern struct mm_id *uml_execution_id(struct mm_id *id);
-+
- struct mm_id *current_mm_id(void)
- {
-@@ -56,5 +58,5 @@
+ extern void start_kernel(void);
+ 
+@@ -55,7 +56,7 @@
+ 	if (current->mm == NULL)
  		return NULL;
  
 -	return &current->mm->context.id;
-+	return uml_execution_id(&current->mm->context.id);
++	return uml_running_id(&current->mm->context.id);
  }
  
+ static DEFINE_SPINLOCK(initial_jmpbuf_spinlock);
 --- a/arch/um/kernel/tlb.c
 +++ b/arch/um/kernel/tlb.c
-@@ -26,4 +26,28 @@
- };
+@@ -14,6 +14,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <kern_util.h>
++#include "skas/lanes.h"
  
-+extern struct mm_id *uml_peer(struct mm_id *id);
-+extern void uml_invalidate(struct mm_struct *mm);
-+
-+static int mirror_map(struct mm_id *id, unsigned long addr, unsigned long len,
-+		      int prot, int fd, unsigned long long offset)
+ struct vm_ops {
+ 	struct mm_id *mm_idp;
+@@ -40,6 +41,21 @@
+ 	return os_unmap_memory((void *)virt, len);
+ }
+ 
++static int lanes_map(struct mm_id *mm_idp,
++		     unsigned long virt, unsigned long len, int prot,
++		     int phys_fd, unsigned long long offset)
 +{
-+	int err = map(id, addr, len, prot, fd, offset);
-+	return err ?: map(uml_peer(id), addr, len, prot, fd, offset);
++	uml_drop_in_other_lanes(virt, len);
++	return map(mm_idp, virt, len, prot, phys_fd, offset);
 +}
 +
-+static int mirror_unmap(struct mm_id *id, unsigned long addr, unsigned long len)
++static int lanes_unmap(struct mm_id *mm_idp,
++		       unsigned long virt, unsigned long len)
 +{
-+	int err = unmap(id, addr, len);
-+	return err ?: unmap(uml_peer(id), addr, len);
++	uml_drop_in_other_lanes(virt, len);
++	return unmap(mm_idp, virt, len);
 +}
 +
-+void uml_flush_page(struct mm_struct *mm, unsigned long start, unsigned long end)
+ void report_enomem(void)
+ {
+ 	printk(KERN_ERR "UML ran out of memory on the host side! "
+@@ -47,6 +63,29 @@
+ 			"vm.max_map_count has been reached.\n");
+ }
+ 
++static int map_pte(struct vm_ops *ops, pte_t pte, unsigned long addr)
 +{
-+	um_tlb_mark_sync(mm, start, end);
-+	/* init_mm (and builds without the experimental switch) have no peer. */
-+	if (uml_peer(&mm->context.id))
-+		uml_invalidate(mm);
++	__u64 offset;
++	unsigned long phys = pte_val(pte) & PAGE_MASK;
++	int fd = phys_mapping(phys, &offset);
++	int r, w, x, prot;
++
++	r = pte_read(pte);
++	w = pte_write(pte);
++	x = pte_exec(pte);
++	if (!pte_young(pte)) {
++		r = 0;
++		w = 0;
++	} else if (!pte_dirty(pte))
++		w = 0;
++
++	prot = (r ? UM_PROT_READ : 0) |
++	       (w ? UM_PROT_WRITE : 0) |
++	       (x ? UM_PROT_EXEC : 0);
++
++	return ops->mmap(ops->mm_idp, addr, PAGE_SIZE, prot, fd, offset);
 +}
 +
- static int kern_map(struct mm_id *mm_idp,
- 		    unsigned long virt, unsigned long len, int prot,
-@@ -175,4 +199,7 @@
+ static inline int update_pte_range(pmd_t *pmd, unsigned long addr,
+ 				   unsigned long end,
+ 				   struct vm_ops *ops)
+@@ -59,28 +98,9 @@
+ 		if (!pte_needsync(*pte))
+ 			continue;
+ 
+-		if (pte_present(*pte)) {
+-			__u64 offset;
+-			unsigned long phys = pte_val(*pte) & PAGE_MASK;
+-			int fd = phys_mapping(phys, &offset);
+-			int r, w, x, prot;
+-
+-			r = pte_read(*pte);
+-			w = pte_write(*pte);
+-			x = pte_exec(*pte);
+-			if (!pte_young(*pte)) {
+-				r = 0;
+-				w = 0;
+-			} else if (!pte_dirty(*pte))
+-				w = 0;
+-
+-			prot = (r ? UM_PROT_READ : 0) |
+-			       (w ? UM_PROT_WRITE : 0) |
+-			       (x ? UM_PROT_EXEC : 0);
+-
+-			ret = ops->mmap(ops->mm_idp, addr, PAGE_SIZE,
+-					prot, fd, offset);
+-		} else
++		if (pte_present(*pte))
++			ret = map_pte(ops, *pte, addr);
++		else
+ 			ret = ops->unmap(ops->mm_idp, addr, PAGE_SIZE);
+ 
+ 		*pte = pte_mkuptodate(*pte);
+@@ -175,6 +195,27 @@
+ 	return ret;
+ }
+ 
++bool uml_page_synced(struct mm_struct *mm, unsigned long addr)
++{
++	pte_t *pte = addr < TASK_SIZE ? virt_to_pte(mm, addr) : NULL;
++
++	return pte && pte_present(*pte) && !pte_needsync(*pte);
++}
++
++/* The neighbours are probably missing from the lane as well. */
++void uml_map_around(struct mm_struct *mm, struct mm_id *id, unsigned long addr)
++{
++	struct vm_ops ops = { .mm_idp = id, .mmap = map, .unmap = unmap };
++	pte_t *pte;
++	int i;
++
++	addr = ALIGN_DOWN(addr, 16 * PAGE_SIZE);
++	pte = virt_to_pte(mm, addr);
++	for (i = 0; pte && i < 16; i++, pte++, addr += PAGE_SIZE)
++		if (pte_present(*pte) && !pte_needsync(*pte))
++			map_pte(&ops, *pte, addr);
++}
++
+ int um_tlb_sync(struct mm_struct *mm)
+ {
+ 	pgd_t *pgd;
+@@ -192,6 +233,10 @@
+ 	if (mm == &init_mm) {
  		ops.mmap = kern_map;
  		ops.unmap = kern_unmap;
-+	} else if (uml_peer(ops.mm_idp)) {
-+		ops.mmap = mirror_map;
-+		ops.unmap = mirror_unmap;
++	} else if (uml_has_lanes(mm)) {
++		ops.mm_idp = uml_running_id(&mm->context.id);
++		ops.mmap = lanes_map;
++		ops.unmap = lanes_unmap;
  	} else {
  		ops.mmap = map;
-@@ -222,4 +249,4 @@
- 
- 	for_each_vma(vmi, vma)
--		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
-+		uml_flush_page(mm, vma->vm_start, vma->vm_end);
- }
+ 		ops.unmap = unmap;
 --- a/arch/um/kernel/smp.c
 +++ b/arch/um/kernel/smp.c
-@@ -21,4 +21,5 @@
+@@ -21,6 +21,8 @@
  #include <kern.h>
  #include <os.h>
-+#include <skas.h>
  #include <smp.h>
++#include <skas.h>
++#include "skas/lanes.h"
  
-@@ -67,5 +68,5 @@
+ enum {
+ 	UML_IPI_RES = 0,
+@@ -65,8 +67,11 @@
  
- 	if (current->mm)
+ 	irq_enter();
+ 
+-	if (current->mm)
 -		os_alarm_process(current->mm->context.id.pid);
++	if (current->mm) {
 +		os_alarm_process(current_mm_id()->pid);
++		if (vector == UML_IPI_CALL_SINGLE || vector == UML_IPI_CALL)
++			uml_interrupt_guest();
++	}
  
  	switch (vector) {
+ 	case UML_IPI_RES:
 --- a/arch/um/kernel/time.c
 +++ b/arch/um/kernel/time.c
-@@ -20,4 +20,5 @@
+@@ -19,6 +19,7 @@
+ #include <asm/param.h>
  #include <kern_util.h>
  #include <os.h>
 +#include <skas.h>
  #include <linux/delay.h>
  #include <linux/time-internal.h>
-@@ -874,5 +875,5 @@
+ #include <linux/um_timetravel.h>
+@@ -873,7 +874,7 @@
+ 	if (time_travel_mode != TT_MODE_INFCPU &&
  	    time_travel_mode != TT_MODE_EXTERNAL &&
  	    get_current()->mm)
 -		os_alarm_process(get_current()->mm->context.id.pid);
 +		os_alarm_process(current_mm_id()->pid);
  
  	evt->event_handler(evt);
+ 
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -13,6 +13,7 @@
+ #include <linux/sched/debug.h>
+ #include <asm/current.h>
+ #include <asm/tlbflush.h>
++#include "skas/lanes.h"
+ #include <arch.h>
+ #include <as-layout.h>
+ #include <kern_util.h>
+@@ -502,7 +503,7 @@
+ 	} while (!present);
+ 	err = 0;
+ 
+-	if (is_user)
++	if (is_user && !uml_has_lanes(mm))
+ 		um_refill(mm, vma, address);
+ 
+ 	/*
 --- a/arch/um/kernel/reboot.c
 +++ b/arch/um/kernel/reboot.c
-@@ -18,4 +18,6 @@
+@@ -17,10 +17,13 @@
+ void (*pm_power_off)(void);
  EXPORT_SYMBOL(pm_power_off);
  
-+extern struct mm_id *uml_peer(struct mm_id *id);
++#include "skas/lanes.h"
 +
  static void kill_off_processes(void)
  {
-@@ -26,4 +28,6 @@
- 	for_each_process(p) {
- 		struct task_struct *t;
-+		struct mm_id *peer;
-+		int peer_pid;
+ 	struct task_struct *p;
+-	int pid;
++	int pids[NR_CPUS];
++	int nr;
  
+ 	read_lock(&tasklist_lock);
+ 	for_each_process(p) {
+@@ -29,9 +32,10 @@
  		t = find_lock_task_mm(p);
-@@ -31,5 +35,9 @@
+ 		if (!t)
  			continue;
- 		pid = t->mm->context.id.pid;
-+		peer = uml_peer(&t->mm->context.id);
-+		peer_pid = peer ? peer->pid : -1;
+-		pid = t->mm->context.id.pid;
++		nr = uml_lane_pids(&t->mm->context.id, pids);
  		task_unlock(t);
-+		if (peer_pid > 0)
-+			os_kill_ptraced_process(peer_pid, 1);
- 		os_kill_ptraced_process(pid, 1);
+-		os_kill_ptraced_process(pid, 1);
++		while (nr--)
++			os_kill_ptraced_process(pids[nr], 1);
  	}
+ 	read_unlock(&tasklist_lock);
+ }
 --- a/arch/um/os-Linux/skas/process.c
 +++ b/arch/um/os-Linux/skas/process.c
-@@ -832,4 +832,7 @@
+@@ -856,6 +856,16 @@
+ 	return syscall_stub_flush(mm_idp);
  }
  
-+extern void uml_enter_userspace(struct mm_id *id);
-+extern void uml_leave_userspace(struct mm_id *id);
++/* False for a dead stub as well, so that waiting for it ends. */
++extern int uml_stub_has_control(struct mm_id *id);
++int uml_stub_has_control(struct mm_id *id)
++{
++	struct stub_data *data = (void *)id->stack;
 +
- void userspace(struct uml_pt_regs *regs)
++	return STUB_FUTEX_OWNER(stub_futex_load_acquire(&data->futex)) == FUTEX_IN_CHILD &&
++	       !stub_died(id);
++}
++
+ void uml_host_yield(void)
  {
-@@ -850,5 +853,5 @@
- 		 * executing stub system calls (mmap and munmap).
- 		 */
--		enter_turnstile(mm_id);
-+		uml_enter_userspace(mm_id);
- 
- 		/*
-@@ -877,5 +880,4 @@
- 		time_travel_print_bc_msg();
- 
--		current_mm_sync();
- 
- 		/* A batch that was sent early, because it was full, failed. */
-@@ -912,5 +914,5 @@
- 					fatal_sigsegv();
- 				}
--				exit_turnstile(mm_id);
-+				uml_leave_userspace(mm_id);
- 				continue;
- 			}
-@@ -958,5 +960,5 @@
- 				err = evict_stub_maps(mm_id);
- 				if (!err) {
--					exit_turnstile(mm_id);
-+					uml_leave_userspace(mm_id);
- 					continue;
- 				}
-@@ -1187,5 +1189,5 @@
- 		}
- 
--		exit_turnstile(mm_id);
-+		uml_leave_userspace(mm_id);
- 
- 		UPT_SYSCALL_NR(regs) = -1; /* Assume: It's not a syscall */
+ 	sched_yield();
