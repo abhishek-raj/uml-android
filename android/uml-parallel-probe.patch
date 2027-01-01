@@ -1,23 +1,29 @@
 --- a/arch/um/kernel/skas/mmu.c
 +++ b/arch/um/kernel/skas/mmu.c
-@@ -17,4 +17,7 @@
+@@ -17,4 +17,8 @@
  #include <skas.h>
  #include <stub-data.h>
 +#include <init.h>
 +#include <linux/rwsem.h>
++#include <linux/hashtable.h>
 +#include <asm/tlbflush.h>
  
  /* Ensure the stub_data struct covers the allocated area */
-@@ -24,4 +27,63 @@
+@@ -24,4 +28,90 @@
  static struct list_head mm_list;
  
-+/* Disposable initramfs experiment only: one extra lane for init's workers.
++/* Disposable initramfs experiment only: one extra lane per address space.
 + * A different stub needs its own signal stack, futex, fd queue and register
 + * state, but maps the same pages of UML physical memory. */
 +static bool parallel_probe;
-+static struct mm_context worker;
-+static struct mm_id *primary;
-+static DECLARE_RWSEM(lanes);
++struct lane_pair {
++	struct hlist_node node;
++	struct rcu_head rcu;
++	struct mm_id *primary;
++	struct mm_context worker;
++	struct rw_semaphore lanes;
++};
++static DEFINE_HASHTABLE(pairs, 6);
 +
 +struct mm_id *uml_peer(struct mm_id *id);
 +struct mm_id *uml_execution_id(struct mm_id *id);
@@ -30,63 +36,99 @@
 +	return kstrtobool(arg, &parallel_probe);
 +}
 +__uml_setup("uml_parallel_probe=", parallel_setup,
-+"uml_parallel_probe=1\n    Test two execution lanes for the disposable init process.\n\n");
++"uml_parallel_probe=1\n    Test two execution lanes per address space.\n\n");
++
++/* The caller holds the owning mm alive. RCU protects traversal past other
++ * address spaces being destroyed concurrently, including during timer IRQs. */
++static struct lane_pair *lookup_pair(struct mm_id *id)
++{
++	struct lane_pair *pair;
++
++	if (!parallel_probe || !using_seccomp)
++		return NULL;
++	guard(rcu)();
++	hash_for_each_possible_rcu(pairs, pair, node, (unsigned long)id)
++		if (pair->primary == id)
++			return pair;
++	return NULL;
++}
 +
 +struct mm_id *uml_peer(struct mm_id *id)
 +{
-+	return id == READ_ONCE(primary) ? &worker.id : NULL;
++	struct lane_pair *pair = lookup_pair(id);
++
++	return pair ? &pair->worker.id : NULL;
 +}
 +
 +struct mm_id *uml_execution_id(struct mm_id *id)
 +{
-+	return uml_peer(id) && current->pid != 1 ? &worker.id : id;
++	struct mm_id *peer = uml_peer(id);
++
++	return peer && !thread_group_leader(current) ? peer : id;
 +}
 +
 +void uml_enter_userspace(struct mm_id *id)
 +{
 +	struct mm_struct *mm = current->mm;
++	struct lane_pair *pair = lookup_pair(&mm->context.id);
 +
-+	if (&mm->context.id != READ_ONCE(primary)) {
++	if (!pair) {
 +		enter_turnstile(id);
 +		um_tlb_sync(mm);
 +		return;
 +	}
 +	/* Queue both copies before either lane consumes its syscall batch.
 +	 * This does not yet force an in-flight peer out on TLB invalidation. */
-+	down_read(&lanes);
-+	if (READ_ONCE(mm->context.sync_tlb_range_to)) {
-+		up_read(&lanes);
-+		down_write(&lanes);
-+		um_tlb_sync(mm);
-+		downgrade_write(&lanes);
-+	}
 +	enter_turnstile(id);
++	down_read(&pair->lanes);
++	if (READ_ONCE(mm->context.sync_tlb_range_to)) {
++		up_read(&pair->lanes);
++		down_write(&pair->lanes);
++		um_tlb_sync(mm);
++		downgrade_write(&pair->lanes);
++	}
 +}
 +
 +void uml_leave_userspace(struct mm_id *id)
 +{
++	struct lane_pair *pair = lookup_pair(&current->mm->context.id);
++
++	if (pair)
++		up_read(&pair->lanes);
 +	exit_turnstile(id);
-+	if (&current->mm->context.id == READ_ONCE(primary))
-+		up_read(&lanes);
 +}
 +
  struct mutex *__get_turnstile(struct mm_id *mm_id)
  {
-@@ -84,7 +146,23 @@
+@@ -84,7 +174,37 @@
  	unmap(new_id, 0, STUB_START);
  
-+	if (parallel_probe && using_seccomp && task == current && current->pid == 1 && !primary) {
-+		mutex_init(&worker.turnstile);
-+		worker.id.stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
-+		if (!worker.id.stack)
-+			panic("parallel probe: no stub stack");
++	if (parallel_probe && using_seccomp) {
++		struct lane_pair *pair = kzalloc(sizeof(*pair), GFP_KERNEL);
++
++		if (!pair)
++			return 0;
++		init_rwsem(&pair->lanes);
++		pair->primary = new_id;
++		mutex_init(&pair->worker.turnstile);
++		pair->worker.id.stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
++		if (!pair->worker.id.stack) {
++			kfree(pair);
++			return 0;
++		}
 +		scoped_guard(spinlock_irqsave, &mm_list_lock)
-+			list_add(&worker.list, &mm_list);
-+		if (start_userspace(&worker.id))
-+			panic("parallel probe: cannot start worker");
-+		unmap(&worker.id, 0, STUB_START);
-+		WRITE_ONCE(primary, new_id);
-+		pr_info("parallel probe: two execution lanes ready\n");
++			list_add(&pair->worker.list, &mm_list);
++		if (start_userspace(&pair->worker.id) < 0) {
++			scoped_guard(spinlock_irqsave, &mm_list_lock)
++				list_del(&pair->worker.list);
++			free_pages(pair->worker.id.stack, ilog2(STUB_DATA_PAGES));
++			kfree(pair);
++			return 0;
++		}
++		unmap(&pair->worker.id, 0, STUB_START);
++		scoped_guard(spinlock_irqsave, &mm_list_lock)
++			hash_add_rcu(pairs, &pair->node, (unsigned long)new_id);
++		pr_info_once("parallel probe: two execution lanes ready\n");
 +	}
 +
  	return 0;
@@ -96,23 +138,41 @@
 +		list_del(&mm->context.list);
  	free_pages(new_id->stack, ilog2(STUB_DATA_PAGES));
   out:
-@@ -128,4 +206,16 @@
- 	struct mm_context *mmu = &mm->context;
+@@ -124,8 +244,6 @@
+ }
  
-+	if (&mmu->id == READ_ONCE(primary)) {
-+		WRITE_ONCE(primary, NULL);
-+		scoped_guard(spinlock_irqsave, &mm_list_lock)
-+			list_del(&worker.list);
-+		if (worker.id.pid > 0)
-+			os_kill_ptraced_process(worker.id.pid, 1);
-+		if (worker.id.sock)
-+			os_close_file(worker.id.sock);
-+		free_pages(worker.id.stack, ilog2(STUB_DATA_PAGES));
-+		memset(&worker, 0, sizeof(worker));
-+	}
-+
+-void destroy_context(struct mm_struct *mm)
++static void destroy_lane(struct mm_context *mmu)
+ {
+-	struct mm_context *mmu = &mm->context;
+-
  	/*
  	 * If init_new_context wasn't called, this will be
+@@ -143,5 +261,5 @@
+ 
+ 	scoped_guard(spinlock_irqsave, &mm_list_lock)
+-		list_del(&mm->context.list);
++		list_del(&mmu->list);
+ 
+ 	/*
+@@ -192,4 +310,17 @@
+ }
+ 
++void destroy_context(struct mm_struct *mm)
++{
++	struct lane_pair *pair = lookup_pair(&mm->context.id);
++
++	if (pair) {
++		scoped_guard(spinlock_irqsave, &mm_list_lock)
++			hash_del_rcu(&pair->node);
++		destroy_lane(&pair->worker);
++		kfree_rcu(pair, rcu);
++	}
++	destroy_lane(&mm->context);
++}
++
+ static irqreturn_t mm_sigchld_irq(int irq, void* dev)
+ {
 --- a/arch/um/kernel/skas/process.c
 +++ b/arch/um/kernel/skas/process.c
 @@ -51,4 +51,6 @@

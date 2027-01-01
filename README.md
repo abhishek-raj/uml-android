@@ -538,9 +538,11 @@ path containing another matching kernel and stub to test those instead.
   not a guaranteed speedup.
 - `bash build-kernel.sh --parallel-probe` then `bash probe.sh --threads --parallel`:
   builds a separate test kernel in `build/parallel` and checks 8,192 atomic
-  handoffs between the two guest threads. Only the disposable init process
-  gets a second execution context. Each context has its own register state and
-  signal stack. Both receive mappings of the same guest physical pages.
+  handoffs between two guest threads, including after fork and exec. Each
+  address space gets a leader lane and a second lane shared by its other
+  threads. Each lane has its own host process, register state and signal stack.
+  Both receive mappings of the same guest physical pages. A missing second
+  lane falls back to serial execution, which will fail the handoff test.
   **Do not use this kernel with apps or persistent disks.** The prototype
   does not yet synchronously invalidate mappings on a running peer, and
   worker failure handling is incomplete. The normal kernel and APK don't

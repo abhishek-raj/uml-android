@@ -66,8 +66,8 @@ balloon that adjusts usable capacity.
 
 **Progress:** #11: `0b6fabc` defers consumer fence waits; producer waits
 remain. #12: `4761233` adds a baseline; the separate parallel test kernel
-can run two threads in the disposable init process concurrently. General
-guest processes, mapping invalidation during execution and failure recovery
+can run two threads per address space in disposable fork and exec probes.
+Application workloads, mapping invalidation during execution and failure recovery
 remain open. #17: `6abe431` reduces idle stream refreshes. #21: `3bb41b3`
 sizes Alpine zram at startup only. #22: `8a01688` and `83fc13b` show live
 RAM and trim counters. #24: `5ae3d16` adds quick development checks;

@@ -186,6 +186,45 @@ done:
     return atomic_load(&r.turn) != 8192;
 }
 
+/* Both address spaces have the same virtual addresses but distinct private
+ * data and independently running peer threads. Exercise teardown and reuse. */
+static int probe_forked_threads(void) {
+    volatile unsigned *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 1;
+    *page = 42;
+    for (unsigned round = 0; round < 3; ++round) {
+        pid_t child = fork();
+        if (child < 0) return 1;
+        if (!child) {
+            if (*page != 42) _exit(1);
+            *page = 100 + round;
+            _exit(thread_mappings() || probe_overlap() || *page != 100 + round);
+        }
+        int status;
+        int bad = thread_mappings() || *page != 42;
+        if (waitpid(child, &status, 0) != child || status || bad || *page != 42) {
+            printf("probe: forked thread round %u failed\n", round);
+            return 1;
+        }
+    }
+    puts("probe: forked threads and private pages PASS");
+    return munmap((void *)page, 4096);
+}
+
+static int probe_exec_threads(void) {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (!child) {
+        execl("/init", "init", "--thread-child", (char *)NULL);
+        _exit(127);
+    }
+    int status;
+    if (waitpid(child, &status, 0) != child || status) return 1;
+    puts("probe: exec and worker teardown PASS");
+    return 0;
+}
+
 static int probe_threads(int parallel) {
     atomic_uint ready = 3;
     struct cpu_worker single = {.cpu = 0, .ready = &ready};
@@ -193,7 +232,8 @@ static int probe_threads(int parallel) {
     if (!single.elapsed) return 1;
     if (probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0))
         return 1;
-    return thread_mappings() || (parallel && probe_overlap());
+    return thread_mappings() || (parallel && (probe_overlap() || probe_forked_threads() ||
+                                              probe_exec_threads()));
 }
 
 static void benchmark(void) {
@@ -838,6 +878,10 @@ static int probe_nested(char **options) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--thread-child") && getpid() != 1) {
+        setbuf(stdout, NULL);
+        return thread_mappings() || probe_overlap();
+    }
     if (argc == 2 && !strcmp(argv[1], "--bench") && getpid() != 1) {
         benchmark();
         benchmark_traps();
