@@ -29,6 +29,8 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     private Thread renderer;
     private int pointer = -1;
     private boolean keyboardUsed;
+    private int mouseButtons;
+    private float horizontal, vertical;
     private final Guest.Listener listener = () -> runOnUiThread(() -> {
         if (guest.state() == Guest.State.STOPPED) finish();
     });
@@ -56,6 +58,10 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
         display.getHolder().setFixedSize(size.width, size.height);
         display.getHolder().addCallback(this);
         display.setOnTouchListener(this::touch);
+        if (guest.selected().alpine()) {
+            display.setOnHoverListener(this::mouse);
+            display.setOnGenericMotionListener(this::mouse);
+        }
         FrameLayout area = new FrameLayout(this);
         area.addView(display, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
         area.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -150,14 +156,48 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused && keyboardUsed) {
-            guest.input("cancel");
-            keyboardUsed = false;
-            pointer = -1;
+        if (!focused) releaseInput();
+    }
+
+    private void releaseInput() {
+        if (pointer != -1 || keyboardUsed || mouseButtons != 0) guest.input("cancel");
+        keyboardUsed = false;
+        pointer = -1;
+        mouseButtons = 0;
+        horizontal = vertical = 0;
+    }
+
+    private boolean mouse(View v, MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return false;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            releaseInput();
+            return true;
         }
+        if (action == MotionEvent.ACTION_HOVER_EXIT) return true;
+        int x = Math.max(0, Math.min(size.width - 1, (int) (event.getX() * size.width / v.getWidth())));
+        int y = Math.max(0, Math.min(size.height - 1, (int) (event.getY() * size.height / v.getHeight())));
+        mouseButtons = event.getButtonState() & (MotionEvent.BUTTON_PRIMARY |
+                MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_TERTIARY);
+        if (action == MotionEvent.ACTION_DOWN && mouseButtons == 0) mouseButtons = MotionEvent.BUTTON_PRIMARY;
+        if (action == MotionEvent.ACTION_UP) mouseButtons = 0;
+        guest.input("mouse " + x + " " + y + " " + mouseButtons);
+        if (action == MotionEvent.ACTION_SCROLL) {
+            horizontal += event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            vertical += event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            int dx = (int)horizontal, dy = (int)vertical;
+            if (dx != 0 || dy != 0) {
+                guest.input("wheel " + dx + " " + dy);
+                horizontal -= dx;
+                vertical -= dy;
+            }
+        }
+        return true;
     }
 
     private boolean touch(View v, MotionEvent event) {
+        if (guest.selected().alpine() && event.isFromSource(InputDevice.SOURCE_MOUSE))
+            return mouse(v, event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) pointer = event.getPointerId(0);
         int index = event.findPointerIndex(pointer);
@@ -199,10 +239,7 @@ public final class ScreenActivity extends Activity implements SurfaceHolder.Call
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         renderer.interrupt();
         guest.wakeRenderer();
-        // Don't leave the guest holding a finger down.
-        if (pointer != -1 || keyboardUsed) guest.input("cancel");
-        keyboardUsed = false;
-        pointer = -1;
+        releaseInput();
         // The surface must not be used after this returns.
         boolean interrupted = false;
         while (renderer.isAlive()) try {

@@ -253,7 +253,7 @@ static int probe_input(void) {
 }
 
 static int probe_keyboard(void) {
-    int keyboard = -1, touch = -1;
+    int keyboard = -1, touch = -1, mouse = -1;
     for (int i = 0; i < 16; ++i) {
         char path[64], name[64] = {};
         snprintf(path, sizeof(path), "/dev/input/event%d", i);
@@ -261,11 +261,12 @@ static int probe_keyboard(void) {
         if (fd < 0) continue;
         ioctl(fd, EVIOCGNAME(sizeof(name)), name);
         if (!strcmp(name, "UML keyboard")) keyboard = fd;
+        else if (!strcmp(name, "UML mouse")) mouse = fd;
         else if (!strcmp(name, "UML touchscreen")) touch = fd;
         else close(fd);
     }
     struct input_absinfo x, y;
-    if (keyboard < 0 || touch < 0 || ioctl(touch, EVIOCGABS(ABS_MT_POSITION_X), &x) ||
+    if (keyboard < 0 || mouse < 0 || touch < 0 || ioctl(touch, EVIOCGABS(ABS_MT_POSITION_X), &x) ||
         ioctl(touch, EVIOCGABS(ABS_MT_POSITION_Y), &y) || x.maximum != 1279 || y.maximum != 719)
         return 1;
     printf("probe: keyboard ready\n");
@@ -278,6 +279,18 @@ static int probe_keyboard(void) {
         if (event.code != codes[i] || event.value != (i < 2)) return 1;
         ++i;
     }
+    p.fd = mouse;
+    const int types[] = {EV_ABS, EV_ABS, EV_KEY, EV_KEY, EV_REL, EV_REL, EV_KEY, EV_KEY};
+    const int buttons[] = {ABS_X, ABS_Y, BTN_LEFT, BTN_RIGHT, REL_HWHEEL, REL_WHEEL, BTN_LEFT, BTN_RIGHT};
+    const int values[] = {1279, 333, 1, 1, -2, 1, 0, 0};
+    for (int i = 0; i < 8;) {
+        struct input_event event;
+        if (poll(&p, 1, 2000) != 1 || read(mouse, &event, sizeof(event)) != sizeof(event)) return 1;
+        if (event.type == EV_SYN) continue;
+        if (event.type != types[i] || event.code != buttons[i] || event.value != values[i]) return 1;
+        ++i;
+    }
+    close(mouse);
     close(keyboard);
     close(touch);
     return 0;

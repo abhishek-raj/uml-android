@@ -232,6 +232,7 @@ static int __init monitor_init(struct device *parent)
 
 static struct input_dev *touch;
 static struct input_dev *keyboard;
+static struct input_dev *mouse;
 
 static void release_keys(void)
 {
@@ -240,6 +241,10 @@ static void release_keys(void)
 	for_each_set_bit(code, keyboard->key, KEY_CNT)
 		input_report_key(keyboard, code, 0);
 	input_sync(keyboard);
+	input_report_key(mouse, BTN_LEFT, 0);
+	input_report_key(mouse, BTN_RIGHT, 0);
+	input_report_key(mouse, BTN_MIDDLE, 0);
+	input_sync(mouse);
 }
 
 static void key(unsigned int code)
@@ -254,13 +259,27 @@ static void touch_event(const char *event)
 {
 	static bool down;
 	char kind[12];
-	int x = 0, y = 0;
+	int x = 0, y = 0, buttons = 0;
 	bool press;
-
-	int fields = sscanf(event, "%11s %d %d", kind, &x, &y);
+	int fields = sscanf(event, "%11s %d %d %d", kind, &x, &y, &buttons);
 
 	if (fields < 1)
 		return;
+	if (fields == 4 && !strcmp(kind, "mouse")) {
+		input_report_abs(mouse, ABS_X, clamp(x, 0, UML_WIDTH - 1));
+		input_report_abs(mouse, ABS_Y, clamp(y, 0, UML_HEIGHT - 1));
+		input_report_key(mouse, BTN_LEFT, buttons & 1);
+		input_report_key(mouse, BTN_RIGHT, buttons & 2);
+		input_report_key(mouse, BTN_MIDDLE, buttons & 4);
+		input_sync(mouse);
+		return;
+	}
+	if (fields == 3 && !strcmp(kind, "wheel")) {
+		input_report_rel(mouse, REL_HWHEEL, clamp(x, -120, 120));
+		input_report_rel(mouse, REL_WHEEL, clamp(y, -120, 120));
+		input_sync(mouse);
+		return;
+	}
 	if (!strcmp(kind, "key")) {
 		if (fields == 3 && x >= KEY_ESC && x <= KEY_COMPOSE && (y == 0 || y == 1)) {
 			input_report_key(keyboard, x, y);
@@ -323,6 +342,23 @@ static int __init touch_init(struct device *parent)
 {
 	int err;
 	int code;
+
+	/* Absolute coordinates keep the host and guest cursors aligned after scaling. */
+	mouse = devm_input_allocate_device(parent);
+	if (!mouse)
+		return -ENOMEM;
+	mouse->name = "UML mouse";
+	mouse->id.bustype = BUS_VIRTUAL;
+	input_set_abs_params(mouse, ABS_X, 0, UML_WIDTH - 1, 0, 0);
+	input_set_abs_params(mouse, ABS_Y, 0, UML_HEIGHT - 1, 0, 0);
+	input_set_capability(mouse, EV_KEY, BTN_LEFT);
+	input_set_capability(mouse, EV_KEY, BTN_RIGHT);
+	input_set_capability(mouse, EV_KEY, BTN_MIDDLE);
+	input_set_capability(mouse, EV_REL, REL_WHEEL);
+	input_set_capability(mouse, EV_REL, REL_HWHEEL);
+	err = input_register_device(mouse);
+	if (err)
+		return err;
 
 	keyboard = devm_input_allocate_device(parent);
 	if (!keyboard)

@@ -75,7 +75,8 @@ def check_keyboard(command):
             print(line.decode(errors="replace").rstrip())
             if line.startswith(b"probe: keyboard ready"):
                 # Losing focus must release the held modifier, not just a touch.
-                keys = [b"key 42 1", b"key 30 1", b"key 30 0", b"cancel"]
+                keys = [b"key 42 1", b"key 30 1", b"key 30 0", b"mouse 1500 333 3",
+                        b"wheel -2 1", b"cancel"]
                 for index, text in enumerate(keys):
                     struct.pack_into("56s", memory, 72 + index * 56, text)
                 struct.pack_into("=I", memory, 64, len(keys))

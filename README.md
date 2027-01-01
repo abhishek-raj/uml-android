@@ -173,6 +173,8 @@ assets. It needs the tools listed above plus
   more RAM and graphics bandwidth. Android guests stay at 480x800.
   A physical keyboard sends key presses and releases to Alpine while the guest
   window has focus. Back and the phone's volume controls stay with Android.
+  Mouse motion follows the scaled display, with left, right and middle buttons
+  and horizontal and vertical scrolling. Losing focus releases held buttons.
 - **CPU waiting** appears with two or more virtual CPUs. **Standard** keeps
   the original behavior. **Sleep** skips optimistic spinning when threads of
   one guest process contend for its UML userspace lock. This may save CPU time
@@ -518,8 +520,8 @@ path containing another matching kernel and stub to test those instead.
   native code length, runs it and verifies the CPU helper's result.
 - `bash probe.sh --events`: checks the app's frame notifications, idle waits,
   latest-frame delivery and preservation of the displayed buffer.
-- `bash probe.sh --keyboard`: checks evdev key events and modifier release on
-  cancellation, plus the touchscreen bounds on a 1280x720 monitor.
+- `bash probe.sh --keyboard`: checks evdev keys, mouse position, scrolling,
+  modifier and button release on cancellation, and 1280x720 touch bounds.
 - `bash probe.sh --clock`: checks that clock reads stay in the guest process,
   agree with system calls while other processes read them, and stay correct
   after setting the time and after idling.
