@@ -534,7 +534,8 @@ path containing another matching kernel and stub to test those instead.
 
 - `bash probe.sh --threads`: compares one worker with two processes and
   two threads pinned to separate guest CPUs. It checks the results, TLS and
-  repeated replacement of a shared virtual address. Timing is a quick sample,
+  repeated replacement of a shared virtual address. It then revokes, discards,
+  forks and remaps memory while sibling threads use it. Timing is a quick sample,
   not a guaranteed speedup.
 - `bash build-kernel.sh --parallel-probe` then `bash probe.sh --threads --parallel`:
   builds a separate test kernel in `build/parallel` and checks 8,192 atomic
@@ -549,6 +550,8 @@ path containing another matching kernel and stub to test those instead.
   include the experiment. A failed build with `.parallel-active` left in
   `build/native` requires checking and reversing the experimental patch in
   the cached tree before clearing the marker.
+- `bash probe.sh --stub-loss [--parallel]`: kills the host process of 30 busy
+  guest programs, one after the other. Each loss may only end that program.
 - `bash probe.sh`: boot with 128 MiB of guest RAM, mount BinderFS and query
   `BINDER_VERSION` on `binder`, `hwbinder` and `vndbinder`. Protocol 8 was
   observed on all three. This does not test Android framework startup or

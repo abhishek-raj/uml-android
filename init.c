@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include <linux/userfaultfd.h>
 #include <sched.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@
 #include <sys/reboot.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
@@ -177,7 +179,6 @@ static int probe_overlap(void) {
                 atomic_store(&r.abort, 1);
                 goto done;
             }
-
         }
         atomic_store(&r.turn, i + 1);
     }
@@ -187,30 +188,324 @@ done:
     return atomic_load(&r.turn) != 8192;
 }
 
-static void *invalidate_worker(void *arg) {
-    volatile char *page = arg;
-    for (unsigned i = 0; i < 10000000; ++i) {
-        char c = *page;
-        if (c < 0) _exit(1);
+struct revoke {
+    volatile unsigned *page;
+    atomic_uint running, closed, faulted, stale;
+};
+
+static _Thread_local sigjmp_buf revoked;
+
+static void on_revoked(int sig) {
+    (void)sig;
+    siglongjmp(revoked, 1);
+}
+
+/* Reads "closed" before each access, so an access that succeeds afterwards used
+ * a mapping that mprotect() had already removed when it returned. */
+static void *revoke_worker(void *arg) {
+    struct revoke *r = arg;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(1, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+    if (sigsetjmp(revoked, 1)) {
+        atomic_store(&r->faulted, 1);
+        return NULL;
+    }
+    for (;;) {
+        unsigned closed = atomic_load(&r->closed);
+        ++*r->page;
+        if (closed) atomic_fetch_add(&r->stale, 1);
+        atomic_store(&r->running, 1);
+    }
+}
+
+static int probe_revoke(void) {
+    unsigned stale_rounds = 0, stale = 0;
+    struct sigaction action = {.sa_handler = on_revoked}, old;
+    sigaction(SIGSEGV, &action, &old);
+    for (int round = 0; round < 50; ++round) {
+        struct revoke r = {};
+        r.page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        pthread_t thread;
+        if (r.page == MAP_FAILED || pthread_create(&thread, NULL, revoke_worker, &r)) return 1;
+        while (!atomic_load(&r.running)) sched_yield();
+        if (mprotect((void *)r.page, 4096, PROT_NONE)) return 1;
+        atomic_store(&r.closed, 1);
+        if (pthread_join(thread, NULL) || !atomic_load(&r.faulted)) return 1;
+        stale_rounds += atomic_load(&r.stale) != 0;
+        stale += atomic_load(&r.stale);
+        munmap((void *)r.page, 4096);
+    }
+    sigaction(SIGSEGV, &old, NULL);
+    printf("probe: revoked page used afterwards in %u of 50 rounds (%u accesses)\n", stale_rounds, stale);
+    return stale != 0;
+}
+
+static void *spin_worker(void *arg) {
+    struct revoke *r = arg;
+    while (!atomic_load(&r->closed)) atomic_store(&r->running, 1);
+    return NULL;
+}
+
+/* Copy-on-write flushes the old mapping with the page table lock held. */
+static int probe_cow_flush(void) {
+    enum { PAGES = 64 };
+    struct revoke r = {};
+    volatile char *p = mmap(NULL, PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    pthread_t thread;
+    if (p == MAP_FAILED) return 1;
+    for (int i = 0; i < PAGES; ++i) p[i * 4096] = 1;
+    if (pthread_create(&thread, NULL, spin_worker, &r)) return 1;
+    while (!atomic_load(&r.running)) sched_yield();
+    printf("probe: copy-on-write beside a running thread\n");
+    pid_t child = fork();
+    if (!child) {
+        pause();
+        _exit(0);
+    }
+    for (int i = 0; i < PAGES; ++i) p[i * 4096] = 2;
+    atomic_store(&r.closed, 1);
+    kill(child, SIGKILL);
+    int bad = child < 0 || waitpid(child, NULL, 0) != child || pthread_join(thread, NULL);
+    printf("probe: copy-on-write flush done\n");
+    return bad | munmap((void *)p, PAGES * 4096);
+}
+
+static void *count_worker(void *arg) {
+    struct revoke *r = arg;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(1, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+    while (!atomic_load(&r->closed)) {
+        ++*r->page;
+        atomic_store(&r->running, 1);
     }
     return NULL;
 }
 
-static int probe_active_invalidation(void) {
-    volatile char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (page == MAP_FAILED) return 1;
-    *page = 1;
-    pthread_t t;
-    if (pthread_create(&t, NULL, invalidate_worker, (void *)page)) return 1;
-    for (unsigned i = 0; i < 8; i++) {
-        if (mprotect((void *)page, 4096, PROT_NONE) ||
-            mprotect((void *)page, 4096, PROT_READ | PROT_WRITE)) return 1;
-        *page = 1;
+/* fork() write-protects the parent. A sibling that keeps writing through its old
+ * mapping would change the child's copy. */
+static int probe_fork_snapshot(void) {
+    unsigned leaked = 0;
+    for (int round = 0; round < 50; ++round) {
+        struct revoke r = {};
+        r.page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        pthread_t thread;
+        int status = 0;
+        if (r.page == MAP_FAILED || pthread_create(&thread, NULL, count_worker, &r)) return 1;
+        while (!atomic_load(&r.running)) sched_yield();
+        pid_t child = fork();
+        if (!child) {
+            unsigned first = *r.page;
+            for (int i = 0; i < 200000; ++i)
+                if (*r.page != first) _exit(2);
+            _exit(0);
+        }
+        if (child > 0 && waitpid(child, &status, 0) != child) return 1;
+        atomic_store(&r.closed, 1);
+        if (child < 0 || pthread_join(thread, NULL) || !WIFEXITED(status)) return 1;
+        leaked += WEXITSTATUS(status) != 0;
+        munmap((void *)r.page, 4096);
     }
-    if (pthread_join(t, NULL)) return 1;
-    puts("probe: active peer invalidation PASS");
-    return munmap((void *)page, 4096);
+    printf("probe: thread wrote into a forked child in %u of 50 rounds\n", leaked);
+    return leaked != 0;
+}
+
+static atomic_uint churn_errors;
+
+/* Every page carries its own value, so a page that is mapped in the wrong place,
+ * or that the kernel reused too early, does not read back. */
+static void *churn_worker(void *arg) {
+    enum { PAGES = 96, WORDS = 4096 / sizeof(unsigned) };
+    unsigned seed = (unsigned)(uintptr_t)arg << 24;
+    for (unsigned round = 1; round <= 40; ++round) {
+        volatile unsigned *p = mmap(NULL, PAGES * 4096, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) break;
+        for (unsigned i = 0; i < PAGES; ++i) {
+            if (p[i * WORDS]) atomic_fetch_add(&churn_errors, 1);
+            p[i * WORDS] = seed | round << 8 | i;
+        }
+        madvise((void *)(p + 32 * WORDS), 32 * 4096, MADV_DONTNEED);
+        mprotect((void *)p, 16 * 4096, PROT_READ);
+        for (unsigned i = 0; i < PAGES; ++i)
+            if (p[i * WORDS] != (i >= 32 && i < 64 ? 0 : (seed | round << 8 | i)))
+                atomic_fetch_add(&churn_errors, 1);
+        munmap((void *)p, PAGES * 4096);
+    }
+    return NULL;
+}
+
+/* The host kills the stub of each child, see android/probe_stub_loss.py. */
+static int probe_stub_loss(void) {
+    enum { ROUNDS = 30 };
+    int status;
+    for (int round = 0; round < ROUNDS; ++round) {
+        pid_t child = fork();
+        if (child < 0) return 1;
+        if (!child) {
+            pthread_t threads[4];
+            for (unsigned i = 0; i < 4; ++i)
+                if (pthread_create(&threads[i], NULL, churn_worker, (void *)(uintptr_t)(i + 1))) _exit(1);
+            usleep(20000);
+            puts("probe: stub loss ready");
+            for (unsigned i = 0; i < 1000; ++i) churn_worker((void *)7);
+            _exit(0);
+        }
+        if (waitpid(child, &status, 0) != child || !WIFSIGNALED(status)) return 1;
+    }
+    printf("probe: %d programs ended after losing their stub\n", ROUNDS);
+    return 0;
+}
+
+static int probe_churn(void) {
+    pthread_t threads[6];
+    long long start = now_ns();
+    for (unsigned i = 0; i < 6; ++i)
+        if (pthread_create(&threads[i], NULL, churn_worker, (void *)(uintptr_t)(i + 1))) return 1;
+    for (int i = 0; i < 12; ++i) {
+        pid_t child = fork();
+        if (!child) _exit(0);
+        if (child < 0 || waitpid(child, NULL, 0) != child) return 1;
+    }
+    for (int i = 0; i < 6; ++i) pthread_join(threads[i], NULL);
+    printf("probe: six threads changing mappings, %u wrong pages, %lld ms\n",
+           atomic_load(&churn_errors), (now_ns() - start) / 1000000);
+    return atomic_load(&churn_errors) != 0;
+}
+
+static void *touch_worker(void *arg) {
+    struct revoke *r = arg;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(1, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+    while (!atomic_load(&r->closed)) {
+        /* The kernel faults the page in, so this also overlaps where threads share a stub. */
+        madvise((void *)r->page, 4096, MADV_DONTNEED);
+        syscall(SYS_getrandom, r->page, 64, 1);
+        atomic_fetch_add(&r->running, 1);
+    }
+    return NULL;
+}
+
+/* MADV_DONTNEED frees page tables that it emptied. If a sibling faults one back in
+ * right then, the other pages that were in it still have to be unmapped. */
+static int probe_table_reclaim(void) {
+    enum { SIZE = 2 << 20, WORDS = 4096 / sizeof(unsigned) };
+    struct revoke r = {};
+    unsigned stale = 0, rounds = 0;
+    char *area = mmap(NULL, 2 * SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (area == MAP_FAILED) return 1;
+    volatile unsigned *p = (void *)(((uintptr_t)area + SIZE - 1) & -(uintptr_t)SIZE);
+    r.page = p;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, touch_worker, &r)) return 1;
+    for (int round = 0; round < 100; ++round) {
+        for (unsigned i = 1; i < 512; ++i) p[i * WORDS] = i;
+        unsigned seen = atomic_load(&r.running);
+        while (atomic_load(&r.running) == seen) sched_yield();
+        if (madvise((void *)p, SIZE, MADV_DONTNEED)) return 1;
+        unsigned bad = 0;
+        for (unsigned i = 1; i < 512; ++i) bad += p[i * WORDS] != 0;
+        stale += bad;
+        rounds += bad != 0;
+    }
+    atomic_store(&r.closed, 1);
+    pthread_join(thread, NULL);
+    printf("probe: discarded pages still readable in %u of 100 rounds (%u pages)\n", rounds, stale);
+    return stale | munmap(area, 2 * SIZE);
+}
+
+/* Writing to a private copy of memory without a struct page must neither deadlock nor
+ * lose its contents. Returns 0 if the copy still starts with the expected value. */
+static int copy_device_page(int fd, off_t address, unsigned expected) {
+    volatile unsigned *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, address);
+    int status;
+    if (p == MAP_FAILED) return 1;
+    if (p[0] != expected) return 1;
+    pid_t child = fork();
+    if (!child) {
+        p[1] = 1;
+        _exit(p[0] != expected || p[1] != 1);
+    }
+    return child < 0 || waitpid(child, &status, 0) != child || status || munmap((void *)p, 4096);
+}
+
+static int probe_device_copy(void) {
+    static _Alignas(4096) volatile unsigned own[1024];
+    uint64_t entry = 0;
+    own[0] = 0x5a5a;
+    mkdir("/proc", 0755);
+    if (mount("proc", "/proc", "proc", 0, NULL)) return 1;
+    mknod("/dev/mem", S_IFCHR | 0600, makedev(1, 1));
+    int fd = open("/dev/mem", O_RDWR), map = open("/proc/self/pagemap", O_RDONLY);
+    if (fd < 0 || map < 0 ||
+        pread(map, &entry, sizeof(entry), (off_t)((uintptr_t)own / 4096 * sizeof(entry))) != sizeof(entry)) {
+        printf("probe: no /dev/mem or pagemap: %s\n", strerror(errno));
+        return 1;
+    }
+    uint64_t frame = entry & ((1ULL << 55) - 1);
+    /* The second one lies below the RAM, where the kernel has nothing mapped. */
+    int bad = !frame || copy_device_page(fd, (off_t)frame * 4096, 0x5a5a) ||
+              copy_device_page(fd, 64 << 20, 0);
+    close(fd);
+    close(map);
+    umount("/proc");
+    printf("probe: private device memory %s\n", bad ? "FAIL" : "copied");
+    return bad || own[1];
+}
+
+/* Moving a sparse area over the only mapping of a 1 GiB region frees that region's
+ * page tables and builds new ones. The holes must not show the old pages. */
+static int probe_mremap_holes(void) {
+    enum { PAGES = 512, WORDS = 4096 / sizeof(unsigned) };
+    void *target = (void *)0x5000000000;
+    unsigned stale = 0;
+    for (int round = 0; round < 5; ++round) {
+        volatile unsigned *to = mmap(target, PAGES * 4096, PROT_READ | PROT_WRITE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        volatile unsigned *from = mmap(NULL, PAGES * 4096, PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (to != target || from == MAP_FAILED) return 1;
+        for (int i = 0; i < PAGES; ++i) to[i * WORDS] = 1;
+        from[0] = 2;
+        if (mremap((void *)from, PAGES * 4096, PAGES * 4096, MREMAP_MAYMOVE | MREMAP_FIXED, target) != target ||
+            to[0] != 2)
+            return 1;
+        for (int i = 1; i < PAGES; ++i) stale += to[i * WORDS] != 0;
+        munmap(target, PAGES * 4096);
+    }
+    printf("probe: %u of %d replaced pages still readable after mremap\n", stale, 5 * (PAGES - 1));
+    return stale != 0;
+}
+
+static void *volatile bus_address;
+
+static void on_bus_error(int sig, siginfo_t *info, void *context) {
+    (void)sig;
+    (void)context;
+    bus_address = info->si_addr;
+    siglongjmp(revoked, 1);
+}
+
+/* An atomic access across a 16-byte boundary must raise SIGBUS in the program, with
+ * its own address and not that of the last page fault, and must not end it. */
+static int probe_sigbus(void) {
+    struct sigaction action = {.sa_sigaction = on_bus_error, .sa_flags = SA_SIGINFO}, old;
+    static _Alignas(64) char data[128];
+    unsigned value;
+    sigaction(SIGBUS, &action, &old);
+    if (!sigsetjmp(revoked, 1)) {
+        __asm__ volatile("ldaxr %w0, [%1]" : "=r"(value) : "r"(data + 14) : "memory");
+        puts("probe: misaligned atomic access did not fault");
+        return 1;
+    }
+    sigaction(SIGBUS, &old, NULL);
+    printf("probe: SIGBUS delivered, address %s\n", bus_address == data + 14 ? "correct" : "wrong");
+    return bus_address != data + 14;
 }
 
 /* Both address spaces have the same virtual addresses but distinct private
@@ -259,8 +554,13 @@ static int probe_threads(int parallel) {
     if (!single.elapsed) return 1;
     if (probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0))
         return 1;
-    return thread_mappings() || (parallel && (probe_overlap() || probe_active_invalidation() ||
-                                              probe_forked_threads() || probe_exec_threads()));
+    int failed = probe_mremap_holes();
+    failed |= probe_sigbus();
+    failed |= probe_device_copy();
+    if (failed) return 1;
+    return thread_mappings() || probe_revoke() || probe_cow_flush() || probe_fork_snapshot() ||
+           probe_table_reclaim() || probe_churn() ||
+           (parallel && (probe_overlap() || probe_forked_threads() || probe_exec_threads()));
 }
 
 static void benchmark(void) {
@@ -929,6 +1229,8 @@ int main(int argc, char **argv) {
         failed |= probe("/dev/binderfs/hwbinder");
         failed |= probe("/dev/binderfs/vndbinder");
         printf("probe: Binder %s\n", failed ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--stub-loss"))
+            printf("probe: stub loss %s\n", probe_stub_loss() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--threads"))
             printf("probe: threads %s\n", probe_threads(argc > 2 && !strcmp(argv[2], "--parallel"))
                     ? "FAIL" : "PASS");

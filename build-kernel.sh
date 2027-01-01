@@ -34,13 +34,14 @@ if [[ ! -f .patched ]]; then
                     arch/arm64/um/shared/sysdep/faultinfo.h arch/arm64/um/shared/sysdep/mcontext.h \
                     arch/arm64/um/vdso/Makefile arch/arm64/um/vdso/vdso.lds.S arch/arm64/um/vdso/vma.c \
                     arch/um/include/shared/os.h arch/um/os-Linux/time.c kernel/locking/mutex.c \
-                    mm/Makefile mm/shmem.c arch/arm64/um/Makefile arch/arm64/net/bpf_jit_comp.c \
+                    mm/Makefile mm/shmem.c mm/memory.c arch/arm64/um/Makefile arch/arm64/net/bpf_jit_comp.c \
                     arch/um/include/shared/skas/skas.h arch/um/include/shared/skas/stub-data.h \
                     arch/um/kernel/skas/stub_exe.c arch/um/os-Linux/start_up.c \
                     arch/um/os-Linux/smp.c \
                     arch/arm64/um/asm/processor.h arch/arm64/um/signal.c \
                     arch/um/include/shared/skas/mm_id.h arch/um/kernel/skas/mmu.c arch/um/kernel/trap.c \
-                    arch/um/include/asm/tlbflush.h arch/um/kernel/skas/process.c arch/um/kernel/tlb.c arch/um/kernel/time.c \
+                    arch/um/include/asm/tlbflush.h arch/um/include/asm/pgtable.h arch/um/kernel/skas/process.c arch/um/include/asm/pgalloc.h arch/um/include/asm/mmu.h arch/um/include/asm/pgtable-4level.h \
+                    arch/um/os-Linux/process.c arch/um/os-Linux/internal.h arch/um/kernel/skas/uaccess.c arch/um/kernel/tlb.c arch/um/kernel/time.c \
                     arch/um/kernel/smp.c arch/um/kernel/reboot.c arch/um/os-Linux/skas/mem.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"
@@ -118,6 +119,10 @@ fi
 if [[ ! -f .map-limit-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-map-limit.patch"
     touch .map-limit-patched
+fi
+if [[ ! -f .smp-mm-patched ]]; then
+    patch --batch --forward -F0 -d linux -p1 < "$base/android/uml-smp-mm.patch"
+    touch .smp-mm-patched
 fi
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c

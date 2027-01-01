@@ -10,6 +10,38 @@ the table with the relevant ID, commit and remaining work. See the
   10/10 = research-level work. Estimates are not guarantees of feasibility.
 - **Done:** `[ ]` = open or partially implemented; `[x]` = complete.
 
+## How we work on it
+
+- Update this file with every feature commit: **Done**, or a progress note.
+- Use quick checks while developing. Exact gains are measured at the end by
+  building specific commits (#24), without other load on the phone.
+- A new test must also be seen to fail, on the old code or a deliberately broken
+  build, before its pass counts.
+- Review every change before its commit, and keep commits separate.
+- Don't edit `build-kernel.sh` or the cached sources while a build is running.
+
+## Known kernel bugs
+
+Found on 1 January 2027. They affect the kernel in APKs built before
+`android/uml-smp-mm.patch`, which fixes them. "Before" and "after" are results of
+the same test on the old and the fixed kernel.
+
+| Fixed | Bug | Before | After |
+|:---:|---|---|---|
+| [x] | `mremap()` over a region that is alone in its 1 GiB leaves the old, freed pages accessible. One thread is enough | 2,555 of 2,555 pages | 0 |
+| [x] | Kernel panic when a system call writes to memory that another thread discards | 1 of 2 runs | 0 of 13 |
+| [x] | The guest freezes when the host kills a stub while its mappings change | 2 of 2 runs | 0 of 540 kills |
+| [x] | A bus error ends the program's stub instead of raising `SIGBUS`, and the guest panics if that was `init` | Every run | Delivered |
+| [x] | A thread can still write through its old mapping after `fork()`; the same gap could corrupt pages being swapped out | 1 of 50 rounds, once | 0 of 650 |
+| [x] | Discarded pages can stay mapped after their page table was freed, or when `munmap()` and another flush overlap | Found in review only | Not reproduced |
+| [x] | `SIGBUS` reports the address of an earlier page fault | Found in review only | Correct address (seccomp mode) |
+| [x] | A failed stub start leaves a freed entry in the list of address spaces | Found in review only | Not tested |
+
+Still open:
+
+- `probe.sh --threads` fails with `UML_SECCOMP=off` (ptrace mode), on the old kernel too.
+- In ptrace mode, `SIGBUS` still reports the address of an earlier page fault.
+
 ## Proposed milestones
 
 | Milestone | Focus | Primary outcome |

@@ -18,7 +18,7 @@ fetch() {
     echo "$2  $1" | sha256sum -c -
     chmod 700 "$1"
 }
-if [[ ${1:-} == --threads && ${2:-} == --parallel ]]; then
+if [[ ${1:-} == --threads || ${1:-} == --stub-loss ]] && [[ ${2:-} == --parallel ]]; then
     UML_DIR=$work/parallel
     [[ -x $UML_DIR/libvmlinux.so ]] || { echo "Run bash build-kernel.sh --parallel-probe first." >&2; exit 1; }
 fi
@@ -40,7 +40,7 @@ disk=()
 args=()
 initrd=$work/init.cpio
 memory=128M
-limit=45
+limit=${UML_LIMIT:-45}
 launcher=()
 if [[ ${1:-} == --root-disk ]]; then
     export UML_RAM_MEMFD=1
@@ -86,6 +86,15 @@ if [[ ${1:-} == --reclaim ]]; then
     args=(-- --reclaim)
     launcher=(python3 -B ../android/probe_reclaim.py)
 fi
+if [[ ${1:-} == --stub-loss ]]; then
+    UML_CPUS=${UML_CPUS:-2}
+    args=(-- "$1")
+    launcher=(python3 -B ../android/probe_stub_loss.py)
+    if [[ ${2:-} == --parallel ]]; then
+        disk=(uml_parallel_probe=1)
+        export UML_RAM_MEMFD=1
+    fi
+fi
 if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
     --threads)
@@ -123,6 +132,7 @@ if [[ ${1:-} == --threads ]]; then
     grep -q 'probe: threads PASS' boot.log
     if [[ ${2:-} == --parallel ]]; then grep -q 'parallel probe: two execution lanes ready' boot.log; fi
 fi
+if [[ ${1:-} == --stub-loss ]]; then grep -q 'probe: stub loss PASS' boot.log; fi
 if [[ ${1:-} == --root-disk ]]; then grep -q 'Mounted root (ext4 filesystem)' boot.log; fi
 if [[ ${1:-} == --shm ]]; then
     grep -q 'probe: display PASS' boot.log

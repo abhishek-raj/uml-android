@@ -1,0 +1,838 @@
+--- a/arch/um/include/asm/mmu.h
++++ b/arch/um/include/asm/mmu.h
+@@ -15,6 +15,11 @@
+ 	struct mm_id id;
+ 	struct mutex turnstile;
+ 
++	/* See uml_enter_userspace(). run_seq is odd while guest code may run. */
++	unsigned int run_seq;
++	atomic_t flushes;
++	bool syncing, sync_failed;
++
+ 	struct list_head list;
+ 
+ 	/* Address range in need of a TLB sync */
+--- a/arch/um/include/asm/tlbflush.h
++++ b/arch/um/include/asm/tlbflush.h
+@@ -34,17 +34,20 @@
+ 
+ extern void flush_tlb_all(void);
+ extern void flush_tlb_mm(struct mm_struct *mm);
++extern void uml_flush_range(struct mm_struct *mm, unsigned long start,
++			    unsigned long end);
++extern void uml_stop_userspace(struct mm_struct *mm);
+ 
+ static inline void flush_tlb_page(struct vm_area_struct *vma,
+ 				  unsigned long address)
+ {
+-	um_tlb_mark_sync(vma->vm_mm, address, address + PAGE_SIZE);
++	uml_flush_range(vma->vm_mm, address, address + PAGE_SIZE);
+ }
+ 
+ static inline void flush_tlb_range(struct vm_area_struct *vma,
+ 				   unsigned long start, unsigned long end)
+ {
+-	um_tlb_mark_sync(vma->vm_mm, start, end);
++	uml_flush_range(vma->vm_mm, start, end);
+ }
+ 
+ static inline void flush_tlb_kernel_range(unsigned long start,
+--- a/arch/um/include/asm/pgtable.h
++++ b/arch/um/include/asm/pgtable.h
+@@ -248,6 +248,11 @@
+ 	um_tlb_mark_sync(mm, addr, addr + length);
+ }
+ 
++/* Access only grew here, so no other CPU has to stop. */
++#define flush_tlb_fix_spurious_fault(vma, address, ptep)		\
++	um_tlb_mark_sync((vma)->vm_mm, (address) & PAGE_MASK,		\
++			 ((address) & PAGE_MASK) + PAGE_SIZE)
++
+ #define __HAVE_ARCH_PTE_SAME
+ static inline int pte_same(pte_t pte_a, pte_t pte_b)
+ {
+--- a/arch/um/include/asm/pgtable-4level.h
++++ b/arch/um/include/asm/pgtable-4level.h
+@@ -84,17 +84,11 @@
+ #define pud_none(x)	(!(pud_val(x) & ~_PAGE_NEEDSYNC))
+ #define	pud_bad(x)	((pud_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+ #define pud_present(x)	(pud_val(x) & _PAGE_PRESENT)
+-#define pud_populate(mm, pud, pmd) \
+-	set_pud(pud, __pud(_PAGE_TABLE + __pa(pmd)))
+-
+ #define set_pud(pudptr, pudval) (*(pudptr) = (pudval))
+ 
+ #define p4d_none(x)	(!(p4d_val(x) & ~_PAGE_NEEDSYNC))
+ #define	p4d_bad(x)	((p4d_val(x) & (~PAGE_MASK & ~_PAGE_USER)) != _KERNPG_TABLE)
+ #define p4d_present(x)	(p4d_val(x) & _PAGE_PRESENT)
+-#define p4d_populate(mm, p4d, pud) \
+-	set_p4d(p4d, __p4d(_PAGE_TABLE + __pa(pud)))
+-
+ #define set_p4d(p4dptr, p4dval) (*(p4dptr) = (p4dval))
+ 
+ 
+--- a/arch/um/include/asm/pgalloc.h
++++ b/arch/um/include/asm/pgalloc.h
+@@ -15,10 +15,42 @@
+ #define pmd_populate_kernel(mm, pmd, pte) \
+ 	set_pmd(pmd, __pmd(_PAGE_TABLE + (unsigned long) __pa(pte)))
+ 
+-#define pmd_populate(mm, pmd, pte) 				\
+-	set_pmd(pmd, __pmd(_PAGE_TABLE +			\
+-		((unsigned long long)page_to_pfn(pte) <<	\
+-			(unsigned long long) PAGE_SHIFT)))
++/*
++ * When a table was freed, only the entry that pointed to it still says that its pages
++ * have to be unmapped. Pass that on to the new table before it replaces the entry.
++ */
++static inline void um_inherit_needsync(unsigned long entry, void *table)
++{
++	unsigned long *e = table;
++	int i;
++
++	if (entry & _PAGE_NEEDSYNC)
++		for (i = 0; i < PAGE_SIZE / sizeof(*e); i++)
++			e[i] |= _PAGE_NEEDSYNC;
++}
++
++static inline void pmd_populate(struct mm_struct *mm, pmd_t *pmd, pgtable_t pte)
++{
++	um_inherit_needsync(pmd_val(*pmd), page_address(pte));
++	set_pmd(pmd, __pmd(_PAGE_TABLE +
++			   ((unsigned long long)page_to_pfn(pte) << PAGE_SHIFT)));
++}
++
++#if CONFIG_PGTABLE_LEVELS > 2
++static inline void pud_populate(struct mm_struct *mm, pud_t *pud, pmd_t *pmd)
++{
++	um_inherit_needsync(pud_val(*pud), pmd);
++	set_pud(pud, __pud(_PAGE_TABLE + __pa(pmd)));
++}
++#endif
++
++#if CONFIG_PGTABLE_LEVELS > 3
++static inline void p4d_populate(struct mm_struct *mm, p4d_t *p4d, pud_t *pud)
++{
++	um_inherit_needsync(p4d_val(*p4d), pud);
++	set_p4d(p4d, __p4d(_PAGE_TABLE + __pa(pud)));
++}
++#endif
+ 
+ /*
+  * Allocate and free page tables.
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3574,6 +3574,18 @@
+ 	 * just copying from the original user address. If that
+ 	 * fails, we just zero-fill it. Live with it.
+ 	 */
++#ifdef CONFIG_UML
++	/*
++	 * A user copy takes the page table lock here, and the code below may hold it.
++	 * Not every valid pfn is mapped, because RAM starts at an offset.
++	 */
++	if (!pfn_valid(pte_pfn(vmf->orig_pte)) ||
++	    copy_from_kernel_nofault(page_address(dst),
++				     page_address(pfn_to_page(pte_pfn(vmf->orig_pte))),
++				     PAGE_SIZE))
++		clear_page(page_address(dst));
++	return 0;
++#endif
+ 	kaddr = kmap_local_page(dst);
+ 	pagefault_disable();
+ 	uaddr = (void __user *)(addr & PAGE_MASK);
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -88,6 +88,15 @@
+ 	return ret;
+ }
+ 
++/*
++ * An entry without a table asks for its whole span to be unmapped. Keep that request if
++ * only a part is done: the rest may belong to a flush that another CPU has yet to mark.
++ */
++static inline bool covers(unsigned long addr, unsigned long next, unsigned long size)
++{
++	return !(addr & (size - 1)) && next - addr == size;
++}
++
+ static inline int update_pmd_range(pud_t *pud, unsigned long addr,
+ 				   unsigned long end,
+ 				   struct vm_ops *ops)
+@@ -103,10 +112,17 @@
+ 			if (pmd_needsync(*pmd)) {
+ 				ret = ops->unmap(ops->mm_idp, addr,
+ 						 next - addr);
+-				pmd_mkuptodate(*pmd);
++				if (covers(addr, next, PMD_SIZE))
++					pmd_mkuptodate(*pmd);
+ 			}
+ 		}
+-		else ret = update_pte_range(pmd, addr, next, ops);
++		else {
++			/* munmap() clears this without the lock we hold. */
++			pmd_t table = READ_ONCE(*pmd);
++
++			if (pmd_present(table))
++				ret = update_pte_range(&table, addr, next, ops);
++		}
+ 	} while (pmd++, addr = next, ((addr < end) && !ret));
+ 	return ret;
+ }
+@@ -126,7 +142,8 @@
+ 			if (pud_needsync(*pud)) {
+ 				ret = ops->unmap(ops->mm_idp, addr,
+ 						 next - addr);
+-				pud_mkuptodate(*pud);
++				if (covers(addr, next, PUD_SIZE))
++					pud_mkuptodate(*pud);
+ 			}
+ 		}
+ 		else ret = update_pmd_range(pud, addr, next, ops);
+@@ -149,7 +166,8 @@
+ 			if (p4d_needsync(*p4d)) {
+ 				ret = ops->unmap(ops->mm_idp, addr,
+ 						 next - addr);
+-				p4d_mkuptodate(*p4d);
++				if (covers(addr, next, P4D_SIZE))
++					p4d_mkuptodate(*p4d);
+ 			}
+ 		} else
+ 			ret = update_pud_range(p4d, addr, next, ops);
+@@ -215,11 +233,15 @@
+ 	flush_tlb_mm(current->mm);
+ }
+ 
+-void flush_tlb_mm(struct mm_struct *mm)
++void uml_flush_range(struct mm_struct *mm, unsigned long start, unsigned long end)
+ {
+-	struct vm_area_struct *vma;
+-	VMA_ITERATOR(vmi, mm, 0);
++	um_tlb_mark_sync(mm, start, end);
++	uml_stop_userspace(mm);
++}
+ 
+-	for_each_vma(vmi, vma)
+-		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
++void flush_tlb_mm(struct mm_struct *mm)
++{
++	/* Not only the VMAs: munmap() detaches its own before it removes the pages. */
++	um_tlb_mark_sync(mm, 0, TASK_SIZE);
++	uml_stop_userspace(mm);
+ }
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -433,8 +433,8 @@
+ {
+ 	struct mm_struct *mm = current->mm;
+ 	struct vm_area_struct *vma;
+-	pmd_t *pmd;
+ 	pte_t *pte;
++	bool present;
+ 	int err = -EFAULT;
+ 	unsigned int flags = FAULT_FLAG_DEFAULT;
+ 
+@@ -494,9 +494,12 @@
+ 			goto retry;
+ 		}
+ 
+-		pmd = pmd_off(mm, address);
+-		pte = pte_offset_kernel(pmd, address);
+-	} while (!pte_present(*pte));
++		/* Another thread can discard the page, and its table, again. */
++		rcu_read_lock();
++		pte = virt_to_pte(mm, address);
++		present = pte && pte_present(*pte);
++		rcu_read_unlock();
++	} while (!present);
+ 	err = 0;
+ 
+ 	if (is_user)
+@@ -570,6 +573,7 @@
+ 
+ void fatal_sigsegv(void)
+ {
++	uml_abandon_userspace();
+ 	force_fatal_sig(SIGSEGV);
+ 	do_signal(&current->thread.regs);
+ 	/*
+--- a/arch/um/include/shared/skas/skas.h
++++ b/arch/um/include/shared/skas/skas.h
+@@ -24,7 +24,12 @@
+ extern void handle_syscall(struct uml_pt_regs *regs);
+ extern unsigned long current_stub_stack(void);
+ extern struct mm_id *current_mm_id(void);
+-extern void current_mm_sync(void);
++extern struct mm_id *uml_enter_userspace(unsigned long fault);
++extern void uml_leave_userspace(struct mm_id *mm_idp);
++extern void uml_abandon_userspace(void);
++extern int uml_defer_fatal(void);
++extern int uml_fatal_deferred(void);
++extern void uml_host_yield(void);
+ void initial_jmpbuf_lock(void);
+ void initial_jmpbuf_unlock(void);
+ 
+--- a/arch/um/kernel/skas/process.c
++++ b/arch/um/kernel/skas/process.c
+@@ -58,14 +58,6 @@
+ 	return &current->mm->context.id;
+ }
+ 
+-void current_mm_sync(void)
+-{
+-	if (current->mm == NULL)
+-		return;
+-
+-	um_tlb_sync(current->mm);
+-}
+-
+ static DEFINE_SPINLOCK(initial_jmpbuf_spinlock);
+ 
+ void initial_jmpbuf_lock(void)
+--- a/arch/um/kernel/skas/mmu.c
++++ b/arch/um/kernel/skas/mmu.c
+@@ -13,9 +13,12 @@
+ #include <asm/sections.h>
+ #include <asm/mmu_context.h>
+ #include <as-layout.h>
++#include <kern_util.h>
+ #include <os.h>
+ #include <skas.h>
+ #include <stub-data.h>
++#include <linux/percpu.h>
++#include <asm/tlbflush.h>
+ 
+ /* Ensure the stub_data struct covers the allocated area */
+ static_assert(sizeof(struct stub_data) == STUB_DATA_PAGES * UM_KERN_PAGE_SIZE);
+@@ -40,6 +43,105 @@
+ 	mutex_unlock(__get_turnstile(mm_id));
+ }
+ 
++/* The context whose turnstile this CPU holds in userspace(). */
++static DEFINE_PER_CPU(struct mm_context *, running_context);
++
++/*
++ * Returns the stub to run in, with its turnstile held and its mappings up to date.
++ * fault is the address of a fault that was just handled, or 0.
++ *
++ * Nothing between here and uml_leave_userspace() sleeps, so the task stays on its CPU.
++ */
++struct mm_id *uml_enter_userspace(unsigned long fault)
++{
++	struct mm_struct *mm = current->mm;
++	struct mm_context *ctx = &mm->context;
++	int flushes;
++
++	enter_turnstile(&ctx->id);
++	this_cpu_write(running_context, ctx);
++	for (;;) {
++		flushes = atomic_read_acquire(&ctx->flushes);
++		ctx->syncing = true;
++		um_tlb_sync(mm);
++		ctx->syncing = false;
++		if (ctx->sync_failed)
++			fatal_sigsegv();
++
++		/* Pairs with uml_stop_userspace(): it sees run_seq, or we see flushes. */
++		WRITE_ONCE(ctx->run_seq, ctx->run_seq + 1);
++		smp_mb();
++		if (atomic_read(&ctx->flushes) == flushes)
++			return &ctx->id;
++		smp_store_release(&ctx->run_seq, ctx->run_seq + 1);
++	}
++}
++
++void uml_leave_userspace(struct mm_id *mm_idp)
++{
++	struct mm_context *ctx = this_cpu_read(running_context);
++
++	smp_store_release(&ctx->run_seq, ctx->run_seq + 1);
++	this_cpu_write(running_context, NULL);
++	exit_turnstile(mm_idp);
++}
++
++/* A fatal signal ends the task without returning to userspace(). */
++void uml_abandon_userspace(void)
++{
++	struct mm_context *ctx = this_cpu_read(running_context);
++
++	if (!ctx)
++		return;
++	if (!(ctx->run_seq & 1))
++		WRITE_ONCE(ctx->run_seq, ctx->run_seq + 1);
++	uml_leave_userspace(&ctx->id);
++}
++
++/* The stub broke. The task cannot end while um_tlb_sync() holds its locks. */
++int uml_defer_fatal(void)
++{
++	struct mm_context *ctx = this_cpu_read(running_context);
++
++	if (!ctx || !ctx->syncing)
++		return 0;
++	ctx->sync_failed = true;
++	return 1;
++}
++
++int uml_fatal_deferred(void)
++{
++	struct mm_context *ctx = this_cpu_read(running_context);
++
++	return ctx && ctx->sync_failed;
++}
++
++/*
++ * Returns when no guest code can use a mapping from before the call, like a TLB
++ * shootdown. The next one to run guest code updates the mappings first.
++ *
++ * The callers hold page table locks, so this must not sleep or take locks. All it
++ * waits for is the stub's reaction to the signal and the host running the CPU
++ * thread that waits for the stub.
++ */
++void uml_stop_userspace(struct mm_struct *mm)
++{
++	struct mm_context *ctx = &mm->context;
++	unsigned int seq, spins = 0;
++
++	atomic_inc_return(&ctx->flushes);	/* full barrier */
++	seq = smp_load_acquire(&ctx->run_seq);
++	if (!(seq & 1))
++		return;
++	os_alarm_process(READ_ONCE(ctx->id.pid));
++	while (smp_load_acquire(&ctx->run_seq) == seq) {
++		if (++spins % 256)
++			cpu_relax();
++		else
++			uml_host_yield();
++	}
++}
++
+ int init_new_context(struct task_struct *task, struct mm_struct *mm)
+ {
+ 	struct mm_id *new_id = &mm->context.id;
+@@ -47,6 +149,9 @@
+ 	int ret = -ENOMEM;
+ 
+ 	mutex_init(&mm->context.turnstile);
++	mm->context.run_seq = 0;
++	atomic_set(&mm->context.flushes, 0);
++	mm->context.syncing = mm->context.sync_failed = false;
+ 	spin_lock_init(&mm->context.sync_tlb_lock);
+ 
+ 	/*
+@@ -86,6 +191,8 @@
+ 	return 0;
+ 
+  out_free:
++	scoped_guard(spinlock_irqsave, &mm_list_lock)
++		list_del(&mm->context.list);
+ 	free_pages(new_id->stack, ilog2(STUB_DATA_PAGES));
+  out:
+ 	return ret;
+@@ -195,10 +302,11 @@
+ {
+ 	struct mm_context *mm_context;
+ 	pid_t pid;
++	int status;
+ 
+ 	guard(spinlock)(&mm_list_lock);
+ 
+-	while ((pid = os_reap_child()) > 0) {
++	while ((pid = os_reap_child(&status)) > 0) {
+ 		/*
+ 		 * Most reaped children are stubs destroy_context() killed and
+ 		 * handed over rather than waited for. Release those first; the
+@@ -216,7 +324,8 @@
+ 		list_for_each_entry(mm_context, &mm_list, list) {
+ 			if (mm_context->id.pid == pid) {
+ 				struct stub_data *stub_data;
+-				printk("Unexpectedly lost MM child! Affected tasks will segfault.");
++				printk("Unexpectedly lost MM child (wait status 0x%x)! Affected tasks will segfault.",
++				       status);
+ 
+ 				/* Marks the MM as dead */
+ 				mm_context->id.pid = -1;
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -195,7 +195,7 @@
+ extern void report_enomem(void);
+ 
+ /* process.c */
+-pid_t os_reap_child(void);
++pid_t os_reap_child(int *status);
+ extern void os_alarm_process(int pid);
+ extern void os_kill_process(int pid, int reap_child);
+ extern void os_kill_ptraced_process(int pid, int reap_child);
+--- a/arch/um/os-Linux/process.c
++++ b/arch/um/os-Linux/process.c
+@@ -67,12 +67,10 @@
+ 	unblock_signals();
+ }
+ 
+-pid_t os_reap_child(void)
++pid_t os_reap_child(int *status)
+ {
+-	int status;
+-
+ 	/* Try to reap a child */
+-	return waitpid(-1, &status, WNOHANG);
++	return waitpid(-1, status, WNOHANG);
+ }
+ 
+ /* Don't use the glibc version, which caches the result in TLS. It misses some
+--- a/arch/um/os-Linux/internal.h
++++ b/arch/um/os-Linux/internal.h
+@@ -26,7 +26,7 @@
+  * skas/process.c
+  */
+ void wait_stub_done(int pid);
+-void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys);
++int wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys);
+ 
+ /*
+  * smp.c
+--- a/arch/um/kernel/skas/stub_exe.c
++++ b/arch/um/kernel/skas/stub_exe.c
+@@ -140,6 +140,11 @@
+ 				    (unsigned long)&sa, 0, sizeof(sa.sa_mask));
+ 		if (res != 0)
+ 			stub_syscall1(__NR_exit, 20);
++
++		res = stub_syscall4(__NR_rt_sigaction, SIGBUS,
++				    (unsigned long)&sa, 0, sizeof(sa.sa_mask));
++		if (res != 0)
++			stub_syscall1(__NR_exit, 22);
+ 	}
+ 
+ 	/*
+--- a/arch/um/os-Linux/skas/mem.c
++++ b/arch/um/os-Linux/skas/mem.c
+@@ -105,10 +105,13 @@
+ 
+ 	if (using_seccomp) {
+ 		proc_data->restart_wait = 1;
+-		wait_stub_done_seccomp(mm_idp, 0, 1);
++		if (wait_stub_done_seccomp(mm_idp, 0, 1))
++			goto broken;
+ 	} else {
+ 		n = put_host_regs(pid, syscall_regs);
+ 		if (n < 0) {
++			if (uml_defer_fatal())
++				goto broken;
+ 			printk(UM_KERN_ERR "Registers -\n");
+ 			for (i = 0; i < MAX_REG_NR; i++)
+ 				printk(UM_KERN_ERR "\t%d\t0x%lx\n", i, syscall_regs[i]);
+@@ -117,11 +120,15 @@
+ 		}
+ 
+ 		err = ptrace(PTRACE_CONT, pid, 0, 0);
++		if (err && uml_defer_fatal())
++			goto broken;
+ 		if (err)
+ 			panic("Failed to continue stub, pid = %d, errno = %d\n",
+ 			      pid, errno);
+ 
+ 		wait_stub_done(pid);
++		if (uml_fatal_deferred())
++			goto broken;
+ 	}
+ 
+ 	/*
+@@ -144,6 +151,12 @@
+ 		mm_idp->syscall_fd_num = 0;
+ 
+ 	return mm_idp->syscall_data_len;
++
++broken:
++	/* Keeps later changes of this um_tlb_sync() away from the stub. */
++	mm_idp->syscall_data_len = -EFAULT;
++	mm_idp->syscall_fd_num = 0;
++	return -EFAULT;
+ }
+ 
+ int syscall_stub_flush(struct mm_id *mm_idp)
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -117,7 +117,8 @@
+ 		       -err);
+ 	printk(UM_KERN_ERR "%s : failed to wait for SIGTRAP, pid = %d, n = %d, errno = %d, status = 0x%x\n",
+ 	       __func__, pid, n, errno, status);
+-	fatal_sigsegv();
++	if (!uml_defer_fatal())
++		fatal_sigsegv();
+ }
+ 
+ /*
+@@ -158,12 +159,27 @@
+ "    the polling when the peer keeps being slow. 0 disables polling.\n"
+ "    Default: 10 (SECCOMP_SPIN_DEFAULT_US).\n\n");
+ 
+-void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
++/*
++ * SIGCHLD may be pending for this very thread, with signals off because it holds locks.
++ * Nobody else would report the death then. Leaves the child for mm_sigchld_irq().
++ */
++static int stub_died(struct mm_id *mm_idp)
++{
++	int pid = __READ_ONCE(mm_idp->pid);
++	siginfo_t si = { .si_pid = 0 };
++
++	return pid < 0 || waitid(P_PID, pid, &si, WEXITED | WNOHANG | WNOWAIT) < 0 ||
++	       si.si_pid == pid;
++}
++
++/* Returns nonzero only if the stub broke and the caller has to handle that. */
++int wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+ {
++	const struct timespec check = { .tv_sec = 1 };
+ 	struct stub_data *data = (void *)mm_idp->stack;
+ 	unsigned long budget;
+ 	unsigned int futex_val;
+-	int ret;
++	int ret, interrupted = 0;
+ 
+ 	do {
+ 		const char byte = 0;
+@@ -250,6 +266,8 @@
+ 			 */
+ 			if (__READ_ONCE(mm_idp->pid) < 0)
+ 				goto out_kill;
++			if (interrupted && stub_died(mm_idp))
++				goto out_kill;
+ 
+ 			/*
+ 			 * The expected value is the freshly observed one, not
+@@ -261,8 +279,11 @@
+ 			 */
+ 			ret = syscall(__NR_futex, &data->futex,
+ 				      FUTEX_WAIT, futex_val,
+-				      NULL, NULL, 0);
+-			if (ret < 0 && errno != EINTR && errno != EAGAIN) {
++				      &check, NULL, 0);
++			/* Frequent signals must not put off the check for a dead stub. */
++			interrupted = ret < 0 && (errno == ETIMEDOUT || errno == EINTR);
++			if (ret < 0 && errno != EINTR && errno != EAGAIN &&
++			    errno != ETIMEDOUT) {
+ 				printk(UM_KERN_ERR "%s : FUTEX_WAIT failed, errno = %d\n",
+ 				       __func__, errno);
+ 				goto out_kill;
+@@ -300,7 +321,7 @@
+ 		goto out_kill;
+ 	}
+ 
+-	return;
++	return 0;
+ 
+ out_kill:
+ 	/*
+@@ -321,8 +342,9 @@
+ 		       "%s : failed to wait for stub, pid = %d, errno = %d\n",
+ 		       __func__, mm_idp->pid, errno);
+ 	/* This is not true inside start_userspace */
+-	if (current_mm_id() == mm_idp)
++	if (current_mm_id() == mm_idp && !uml_defer_fatal())
+ 		fatal_sigsegv();
++	return -1;
+ }
+ 
+ extern unsigned long current_stub_stack(void);
+@@ -712,7 +734,10 @@
+ 	}
+ 
+ 	if (using_seccomp) {
+-		wait_stub_done_seccomp(mm_id, 1, 1);
++		if (wait_stub_done_seccomp(mm_id, 1, 1)) {
++			err = -EIO;
++			goto out_kill;
++		}
+ 	} else {
+ 		do {
+ 			CATCH_EINTR(n = waitpid(mm_id->pid, &status,
+@@ -831,8 +856,14 @@
+ 	return syscall_stub_flush(mm_idp);
+ }
+ 
++void uml_host_yield(void)
++{
++	sched_yield();
++}
++
+ void userspace(struct uml_pt_regs *regs)
+ {
++	unsigned long fault = 0;
+ 	int err, status, op;
+ 	siginfo_t si_local;
+ 	siginfo_t *si;
+@@ -842,14 +873,15 @@
+ 	interrupt_end();
+ 
+ 	while (1) {
+-		struct mm_id *mm_id = current_mm_id();
++		struct mm_id *mm_id;
+ 
+ 		/*
+ 		 * At any given time, only one CPU thread can enter the
+ 		 * turnstile to operate on the same stub process, including
+ 		 * executing stub system calls (mmap and munmap).
+ 		 */
+-		enter_turnstile(mm_id);
++		mm_id = uml_enter_userspace(fault);
++		fault = 0;
+ 
+ 		/*
+ 		 * When we are in time-travel mode, userspace can theoretically
+@@ -876,8 +908,6 @@
+ 
+ 		time_travel_print_bc_msg();
+ 
+-		current_mm_sync();
+-
+ 		/* A batch that was sent early, because it was full, failed. */
+ 		if (mm_id->syscall_data_len == -ENOMEM && evict_stub_maps(mm_id)) {
+ 			report_enomem();
+@@ -911,7 +941,7 @@
+ 					report_enomem();
+ 					fatal_sigsegv();
+ 				}
+-				exit_turnstile(mm_id);
++				uml_leave_userspace(mm_id);
+ 				continue;
+ 			}
+ 			mm_id->evict_tries = 0;
+@@ -944,7 +974,7 @@
+ 
+ 			/* Fill in ORIG_RAX and extract fault information */
+ 			PT_SYSCALL_NR(regs->gp) = si->si_syscall;
+-			if (sig == SIGSEGV) {
++			if (sig == SIGSEGV || sig == SIGBUS) {
+ 				mcontext_t *mcontext = (void *)&proc_data->sigstack[proc_data->mctx_offset];
+ 
+ 				GET_FAULTINFO_FROM_MC(regs->faultinfo, mcontext);
+@@ -957,7 +987,7 @@
+ 			if (err == -ENOMEM) {
+ 				err = evict_stub_maps(mm_id);
+ 				if (!err) {
+-					exit_turnstile(mm_id);
++					uml_leave_userspace(mm_id);
+ 					continue;
+ 				}
+ 			}
+@@ -1186,13 +1216,14 @@
+ 			}
+ 		}
+ 
+-		exit_turnstile(mm_id);
++		uml_leave_userspace(mm_id);
+ 
+ 		UPT_SYSCALL_NR(regs) = -1; /* Assume: It's not a syscall */
+ 
+ 		if (sig) {
+ 			switch (sig) {
+ 			case SIGSEGV:
++				fault = FAULT_ADDRESS(regs->faultinfo);
+ 				if (using_seccomp || PTRACE_FULL_FAULTINFO)
+ 					(*sig_info[SIGSEGV])(SIGSEGV,
+ 							     (struct siginfo *)si,
+--- a/arch/um/kernel/skas/uaccess.c
++++ b/arch/um/kernel/skas/uaccess.c
+@@ -14,12 +14,16 @@
+ #include <asm/futex.h>
+ #include <os.h>
+ 
++/*
++ * Needs rcu_read_lock() or page_table_lock. munmap() clears the upper levels without
++ * that lock, so each of them is only read once.
++ */
+ pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
+ {
+ 	pgd_t *pgd;
+ 	p4d_t *p4d;
+-	pud_t *pud;
+-	pmd_t *pmd;
++	pud_t *pud, pud_entry;
++	pmd_t pmd_entry;
+ 
+ 	if (mm == NULL)
+ 		return NULL;
+@@ -33,32 +37,43 @@
+ 		return NULL;
+ 
+ 	pud = pud_offset(p4d, addr);
+-	if (!pud_present(*pud))
++	pud_entry = READ_ONCE(*pud);
++	if (!pud_present(pud_entry))
+ 		return NULL;
+ 
+-	pmd = pmd_offset(pud, addr);
+-	if (!pmd_present(*pmd))
++	pmd_entry = READ_ONCE(*pmd_offset(&pud_entry, addr));
++	if (!pmd_present(pmd_entry))
+ 		return NULL;
+ 
+-	return pte_offset_kernel(pmd, addr);
++	return pte_offset_kernel(&pmd_entry, addr);
+ }
+ 
++/*
++ * Returns with page_table_lock held, or NULL. Until unmap_user() the page can neither
++ * be freed nor become read-only, which another thread could otherwise do at any time.
++ */
+ static pte_t *maybe_map(unsigned long virt, int is_write)
+ {
+-	pte_t *pte = virt_to_pte(current->mm, virt);
+-	int err, dummy_code;
++	struct mm_struct *mm = current->mm;
++	int dummy_code;
++	pte_t *pte;
+ 
+-	if ((pte == NULL) || !pte_present(*pte) ||
+-	    (is_write && !pte_write(*pte))) {
+-		err = handle_page_fault(virt, 0, is_write, 1, &dummy_code);
+-		if (err)
++	if (!mm)
++		return NULL;
++	for (;;) {
++		spin_lock(&mm->page_table_lock);
++		pte = virt_to_pte(mm, virt);
++		if (pte && pte_present(*pte) && (!is_write || pte_write(*pte)))
++			return pte;
++		spin_unlock(&mm->page_table_lock);
++		if (handle_page_fault(virt, 0, is_write, 1, &dummy_code))
+ 			return NULL;
+-		pte = virt_to_pte(current->mm, virt);
+ 	}
+-	if (!pte_present(*pte))
+-		pte = NULL;
++}
+ 
+-	return pte;
++static void unmap_user(void)
++{
++	spin_unlock(&current->mm->page_table_lock);
+ }
+ 
+ static int do_op_one_page(unsigned long addr, int len, int is_write,
+@@ -88,6 +103,7 @@
+ #else
+ 	kunmap_atomic((void *)addr);
+ #endif
++	unmap_user();
+ 
+ 	return n;
+ }
+@@ -301,6 +317,7 @@
+ #else
+ 	kunmap_atomic((void *)addr);
+ #endif
++	unmap_user();
+ 
+ out_inuser:
+ 	preempt_enable();
+@@ -359,6 +376,7 @@
+ #else
+ 	kunmap_atomic(uaddr);
+ #endif
++	unmap_user();
+ 	ret = 0;
+ 
+ out_inatomic:
