@@ -67,6 +67,7 @@ final class Guest {
     private int signal = -1;
     private long generation;
     private boolean rendering;
+    private volatile VideoStream stream;
     private volatile Uml installing; // The guest that an app is being installed in.
 
     private Guest(Context context) {
@@ -325,6 +326,7 @@ final class Guest {
             if (error.isEmpty() && !stopRequested && (status != 0 || !booted))
                 error = reason(image.release.toString(), status);
         } finally {
+            stopStream();
             synchronized (this) {
                 if (installing()) notice = "";
                 uml = null;
@@ -500,6 +502,7 @@ final class Guest {
 
     /** A private descriptor keeps the wait valid even if the guest exits. */
     void render(Surface surface) throws IOException, InterruptedException {
+        stopStream();
         ParcelFileDescriptor waitFd;
         Settings.Resolution size;
         long session;
@@ -543,19 +546,91 @@ final class Guest {
         }
     }
 
+    VideoStream stream() {
+        return stream;
+    }
+
+    synchronized void startStream() throws IOException {
+        if (stream != null || stopRequested || state != State.RUNNING) return;
+        long session;
+        synchronized (frameLock) {
+            if (rendering || buffers == 0) throw new IOException("Shared GPU buffers are required.");
+            session = generation;
+        }
+        VideoStream video = new VideoStream();
+        stream = video;
+        new Thread(() -> {
+            try {
+                video.serve(this, session);
+            } catch (IOException | RuntimeException e) {
+                synchronized (this) {
+                    if (stream == video) notice = "Video stream stopped: " + e.getMessage();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                synchronized (this) {
+                    if (stream == video) stopStream();
+                }
+            }
+        }, "uml-stream").start();
+        for (Listener listener : listeners) listener.changed();
+    }
+
+    synchronized void stopStream() {
+        if (stream == null) return;
+        VideoStream active = stream;
+        stream = null;
+        active.close();
+        for (Listener listener : listeners) listener.changed();
+    }
+
+    void streamFrames(VideoStream video, long session, OutputStream out) throws IOException, InterruptedException {
+        Settings.Resolution size;
+        synchronized (frameLock) {
+            if (stream != video || session != generation || rendering) return;
+            rendering = true;
+            size = frameSize;
+        }
+        try (VideoEncoder encoder = new VideoEncoder(size)) {
+            long display = 0;
+            try {
+                while (stream == video && state == State.RUNNING) {
+                    long tick = SystemClock.elapsedRealtime();
+                    synchronized (frameLock) {
+                        if (session != generation || video != stream) return;
+                        if (display == 0) display = Native.openDisplay(encoder.surface, buffers, true);
+                        if (display == 0 || !Native.drawDisplay(display, frame, true))
+                            throw new IOException("Cannot draw to the video surface.");
+                    }
+                    while (video == stream && encoder.drain(out, 1000)) {}
+                    long delay = tick + 33 - SystemClock.elapsedRealtime();
+                    if (delay > 0) Thread.sleep(delay);
+                }
+            } finally {
+                if (display != 0) Native.closeDisplay(display);
+            }
+        } finally {
+            synchronized (frameLock) {
+                rendering = false;
+                frameLock.notifyAll();
+            }
+        }
+    }
+
     /** Encode the retained frame only. Do not compete with a running screen for slots. */
     String checkEncoder() throws IOException {
         Settings.Resolution size;
         long session;
         synchronized (frameLock) {
-            if (rendering || buffers == 0 || state != State.RUNNING)
+            if (stream != null || rendering || buffers == 0 || state != State.RUNNING)
                 throw new IOException("Close the viewer and start Alpine with Shared GPU buffers.");
             size = frameSize;
             session = generation;
         }
         try (VideoEncoder encoder = new VideoEncoder(size)) {
             synchronized (frameLock) {
-                if (rendering || session != generation || state != State.RUNNING)
+                if (stream != null || rendering || session != generation || state != State.RUNNING)
                     throw new IOException("The guest display is busy.");
                 long display = Native.openDisplay(encoder.surface, buffers, true);
                 if (display == 0) throw new IOException("Cannot open the encoder surface.");
@@ -573,6 +648,7 @@ final class Guest {
     synchronized void stop() {
         if (stopRequested || state == State.STOPPED) return;
         stopRequested = true;
+        stopStream();
         Uml guest = uml;
         if (guest == null) {
             image.cancel(); // run() checks stopRequested once the guest exists.

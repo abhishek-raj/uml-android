@@ -549,6 +549,13 @@ path containing another matching kernel and stub to test those instead.
   encoder** on the launcher. It sends a guest frame straight to a hardware
   encoder surface, reports the codec and keyframe size, and discards the result.
   It does not capture the phone screen, save a recording or open a network port.
+  **Start local H.264 stream** instead serves the guest's video (no audio or
+  remote input) to one player at a time. Open the displayed URL in a player
+  that supports raw H.264, such as `ffplay -fflags nobuffer -flags low_delay
+  -f h264 'URL'`. It binds only to `127.0.0.1`; on another device, forward
+  that same port through an authenticated SSH connection to the phone first.
+  The URL grants access; keep it private. Opening the guest screen, stopping the
+  stream or shutting down the guest invalidates it. Each new stream gets a new URL.
   An animated page in Firefox showed 16-59 frames per second this way on a Galaxy S24 FE, and
   4-14 on the CPU.
 - `bash probe.sh --maps`: uses more pages than the host allows mappings per process

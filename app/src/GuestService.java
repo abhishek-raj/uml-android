@@ -69,6 +69,7 @@ public final class GuestService extends Service {
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(MainActivity.describe(guest))
+                .setContentText(guest.stream() != null ? "Local video stream enabled" : null)
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

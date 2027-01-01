@@ -8,11 +8,15 @@ import android.os.SystemClock;
 import android.view.Surface;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
 
 /** Hardware AVC output for the guest surface, independent of Android screen capture. */
 final class VideoEncoder implements AutoCloseable {
     final Surface surface;
     private final MediaCodec codec;
+    private final MediaCodec.BufferInfo output = new MediaCodec.BufferInfo();
+    private byte[] scratch = new byte[0];
 
     VideoEncoder(Settings.Resolution size) throws IOException {
         String mime = MediaFormat.MIMETYPE_VIDEO_AVC;
@@ -59,7 +63,26 @@ final class VideoEncoder implements AutoCloseable {
                 return codec.getName() + " encoded a " + info.size + "-byte H.264 keyframe.";
             if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
         }
+
         throw new IOException("No keyframe yet. Wait for the Alpine desktop and try again.");
+    }
+
+    /** Drain one access unit without holding the guest's display lock during I/O. */
+    boolean drain(OutputStream out, long timeoutUs) throws IOException {
+        int index = codec.dequeueOutputBuffer(output, timeoutUs);
+        if (index < 0) return index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED;
+        try {
+            if (output.size > 0) {
+                ByteBuffer buffer = codec.getOutputBuffer(index);
+                if (buffer == null) throw new IOException("Encoder returned no data.");
+                if (scratch.length < output.size) scratch = new byte[output.size];
+                buffer.get(scratch, 0, output.size);
+            }
+        } finally {
+            codec.releaseOutputBuffer(index, false);
+        }
+        if (output.size > 0) out.write(scratch, 0, output.size);
+        return true;
     }
 
     @Override public void close() {
