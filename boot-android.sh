@@ -26,6 +26,7 @@ if [[ -z $storage ]]; then
 fi
 
 work=$base/build/android
+if [[ ${UML_RECLAIM:-0} == 1 ]]; then export UML_RAM_MEMFD=1; fi
 size=3G
 checks=()
 if [[ $version == 16 ]]; then
@@ -275,7 +276,7 @@ if (( gpu )); then
 fi
 python3 -Bu "$base/android/monitor.py" "$overlay/share" "$limit" "$storage" "${checks[@]}" "${viewer[@]}" "${keep[@]}" "${net[@]}" -- \
     "${pin[@]}" "$kernel/libvmlinux.so" "${disk[@]}" \
-    "mem=${UML_RAM_MB:-1024}M" "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=$spin" "ncpus=${UML_CPUS:-2}" umid=android \
+    "mem=${UML_RAM_MB:-1024}M" "uml_reclaim=${UML_RECLAIM:-0}" "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=$spin" "ncpus=${UML_CPUS:-2}" umid=android \
     "uml_dir=$work/run" "hostfs=$overlay/share" \
     "stub_exe=$kernel/libuml-stub.so" "ubd0=$overlay/disk.cow,$work/root.img" \
     root=/dev/ubda rootfstype=ext4 rw con=null con0=null,fd:1 ssl=null \

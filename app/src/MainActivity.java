@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private Settings settings;
     private TextView status, warning, output;
     private LinearLayout controls;
-    private Button resolution, encoder, video, browser;
+    private Button resolution, encoder, video, browser, reclaim;
     private TextView address;
     private static final int BACKGROUND = 0xff0d121b, PANEL = 0xff192231,
             INK = 0xfff2f6ff, MUTED = 0xffa7b8ce, ACCENT = 0xff76e2c5, RED = 0xffffa9a5;
@@ -151,6 +151,9 @@ public final class MainActivity extends Activity {
         root.addView(controls);
         LinearLayout hardware = section(controls, "RESOURCES");
         memory = button(hardware, "", v -> chooseMemory());
+        reclaim = button(hardware, "", v -> choose("Return unused RAM to the phone",
+                new String[]{"On: release free blocks and reuse them on demand", "Off: keep allocated memory until shutdown"},
+                settings.reclaim() ? 0 : 1, i -> settings.setReclaim(i == 0)));
         cores = button(hardware, "", v -> chooseCores());
         waiting = button(hardware, "", v -> chooseWaiting());
         graphics = button(hardware, "", v -> chooseGraphics());
@@ -225,7 +228,8 @@ public final class MainActivity extends Activity {
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setText("Stop " + name);
         stop.setEnabled(state != Guest.State.STOPPING);
-        memory.setText("Memory: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
+        memory.setText("Memory limit: " + (settings.memory() == 0 ? "Automatic" : size(settings.memory())));
+        reclaim.setText("Reclaim unused RAM: " + (settings.reclaim() ? "On" : "Off"));
         cores.setText("CPU cores: " + settings.cores());
         waiting.setText(settings.sleepOnContention() ? "CPU waiting: Sleep" : "CPU waiting: Standard");
         waiting.setVisibility(settings.cores() > 1 ? View.VISIBLE : View.GONE);
@@ -359,7 +363,7 @@ public final class MainActivity extends Activity {
                     : size(mb) + (settings.tight(mb) ? ": your phone may stop Android" : "");
             if (mb == settings.memory()) selected = i;
         }
-        choose("Memory for " + guest.selected().release, names, selected, i -> settings.setMemory(Settings.MEMORY[i]));
+        choose("Memory limit for " + guest.selected().release, names, selected, i -> settings.setMemory(Settings.MEMORY[i]));
     }
 
     private void chooseCores() {

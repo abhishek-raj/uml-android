@@ -267,6 +267,7 @@ final class Guest {
                 init.add("zone=" + TimeZone.getDefault().getID());
             }
             List<String> kernel = new ArrayList<>(Arrays.asList("mem=" + memory + "M", "ncpus=" + settings.cores(), "umid=android",
+                    "uml_reclaim=" + (settings.reclaim() ? 1 : 0),
                     "mutex.turnstile_spin=" + (settings.sleepOnContention() ? 0 : 1),
                     "hostfs=" + share, "root=/dev/ubda", "rootfstype=ext4", "rw", "printk.devkmsg=on", "ignore_loglevel",
                     "init=/uml-init", "uml_input_fd=" + input[1],
@@ -381,6 +382,7 @@ final class Guest {
     }
 
     private void watch(String line, long started) {
+        if (line.contains("uml-reclaim:")) Log.i(TAG, line);
         if (!line.startsWith("uml-android: ")) return;
         String event = line.substring(13).trim();
         if (event.startsWith("persistent /data mounted")) {

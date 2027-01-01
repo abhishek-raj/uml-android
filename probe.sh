@@ -35,6 +35,10 @@ initrd=$work/init.cpio
 memory=128M
 limit=45
 launcher=()
+if [[ ${1:-} == --reclaim ]]; then export UML_RECLAIM=1; fi
+if [[ ${UML_RECLAIM:-0} == 1 ]]; then
+    export UML_RAM_MEMFD=1
+fi
 if [[ ${1:-} == --shm || ${1:-} == --events || ${1:-} == --keyboard ]]; then
     args=(-- "$1")
     launcher=(python3 -B ../android/probe_display.py)
@@ -66,6 +70,11 @@ if [[ ${1:-} == --nested ]]; then
         cpio -o -H newc --owner=0:0) > "$initrd/all.cpio"
     initrd+=/all.cpio
 fi
+if [[ ${1:-} == --reclaim ]]; then
+    memory=160M
+    args=(-- --reclaim)
+    launcher=(python3 -B ../android/probe_reclaim.py)
+fi
 if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
     --jit|--clock|--ashmem|--bpf|--uffd|--maps) args=(-- "$1") ;;
@@ -84,7 +93,8 @@ if [[ ${1:-} == --disk || ${1:-} == --memory ]]; then
     mkfs.ext4 -q -F "$image"
     disk=("ubd0=$image")
 fi
-"${launcher[@]}" timeout -k 3 "$limit" "$UML_DIR/libvmlinux.so" "mem=$memory" "uml_dir=$work/run" \
+timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "uml_dir=$work/run" \
+    "uml_reclaim=${UML_RECLAIM:-0}" \
     "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=${UML_SPIN_US:-100}" "ncpus=${UML_CPUS:-1}" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
     "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
@@ -102,6 +112,7 @@ if [[ ${1:-} == --bpf ]]; then grep -q 'probe: BPF PASS' boot.log; fi
 if [[ ${1:-} == --uffd ]]; then grep -q 'probe: userfaultfd PASS' boot.log; fi
 if [[ ${1:-} == --clock ]]; then grep -q 'probe: clock PASS' boot.log; fi
 if [[ ${1:-} == --memory ]]; then grep -q 'probe: memory PASS' boot.log; fi
+if [[ ${1:-} == --reclaim ]]; then grep -q 'probe: reclaim PASS' boot.log; fi
 if [[ ${1:-} == --disk ]]; then grep -q 'probe: ext4 PASS' boot.log; fi
 if [[ ${1:-} == --gpu ]]; then
     # Without a connection the helper never exits, so look at the guest first.

@@ -1,0 +1,7 @@
+--- a/arch/um/drivers/Makefile
++++ b/arch/um/drivers/Makefile
+@@ -27,3 +27,4 @@
+ obj-y += uml_display.o
++obj-$(CONFIG_PAGE_REPORTING) += uml_reclaim.o
+ obj-$(CONFIG_DRM_GEM_SHMEM_HELPER) += uml_desktop.o
+ obj-$(CONFIG_UML_DESKTOP_SOUND) += uml_sound.o

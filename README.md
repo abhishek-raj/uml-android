@@ -161,10 +161,16 @@ assets. It needs the tools listed above plus
   is not removed after import.
 - **Start** runs Android as a foreground service, so it continues while the app
   is minimized. **Stop** saves `/data` before halting.
-- **Memory** is the most RAM the guest can use. **Automatic** picks 1 to 3 GB at
+- **Memory limit** is the most RAM the guest can use. **Automatic** picks 1 to 3 GB at
   each start. It goes above 1 GB only if that is at most a quarter of the phone's
   RAM and half of what is available.
-  The guest takes memory as it needs it, but doesn't give it back until it stops.
+- **Reclaim unused RAM** (on by default) lets the guest return free blocks of
+  at least 64 KiB to Android. Linux isolates the blocks from its allocator
+  before UML removes the backing from the RAM file. They can be allocated again
+  without rebooting. This is asynchronous and does not evict active pages or
+  file caches, or change the boot-time ceiling. A busy guest can still use its
+  full limit. Disable it to compare page-fault costs. Termux launches opt in
+  with `UML_RECLAIM=1`.
 - **CPU cores** sets one to four virtual CPUs. The default is two. Threads of the
   same guest app still take turns, so more cores only help when several apps or
   services are busy.
@@ -570,6 +576,9 @@ path containing another matching kernel and stub to test those instead.
   in the outer one, so this is an experiment and not a way to run Android. Long
   checks such as `--clock` can run out of time. It works on phones, which have 39-bit
   addresses, but the inner guest hangs on a host with 48-bit ones.
+- `bash probe.sh --reclaim`: measures allocated blocks in the host's UML RAM
+  memfd as the guest fills, frees and refills a working set. Checks live pages
+  on both sides and zero-fill on reuse. This isn't total app RSS.
 - `bash probe.sh --memory`: stamps 6,000 pages of memory and of an ext4 file,
   then checks each one through copy-on-write, odd-sized unmaps, moves and
   reloads. It also truncates a shared file while another process writes to it.

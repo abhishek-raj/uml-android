@@ -90,6 +90,14 @@ final class Settings {
         saved.edit().putInt("memory_mb", mb).apply();
     }
 
+    boolean reclaim() {
+        return saved.getBoolean("reclaim", true);
+    }
+
+    void setReclaim(boolean enabled) {
+        saved.edit().putBoolean("reclaim", enabled).apply();
+    }
+
     int cores() {
         return saved.getInt("cores", 2);
     }

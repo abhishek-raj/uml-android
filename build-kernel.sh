@@ -53,6 +53,10 @@ if [[ ! -f .display-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-display.patch"
     touch .display-patched
 fi
+if [[ ! -f .reclaim-patched ]]; then
+    patch --batch --forward -F0 -d linux -p1 < "$base/android/uml-reclaim.patch"
+    touch .reclaim-patched
+fi
 if [[ ! -f .cache-fault-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-cache-fault.patch"
     touch .cache-fault-patched
@@ -108,6 +112,7 @@ if [[ ! -f .map-limit-patched ]]; then
 fi
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
+install -C -m644 "$base/android/uml_reclaim.c" linux/arch/um/drivers/uml_reclaim.c
 install -C -m644 "$base/android/uml_desktop.c" linux/arch/um/drivers/uml_desktop.c
 install -C -m644 "$base/android/uml_sound.c" linux/arch/um/drivers/uml_sound.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h

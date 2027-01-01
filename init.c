@@ -472,6 +472,30 @@ static int probe_truncate(void) {
     return bad;
 }
 
+/* Leave live pages on either side of a disposable working set. */
+static int probe_reclaim(void) {
+    enum { PAGES = 12288, GUARD = 512 };
+    size_t size = PAGES * 4096UL;
+    char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 1;
+    fill(p, 0, PAGES, 7);
+    printf("probe: working set allocated\n");
+    usleep(250000);
+    if (madvise(p + GUARD * 4096, (PAGES - 2 * GUARD) * 4096, MADV_DONTNEED)) return 1;
+    printf("probe: working set released\n");
+    sleep(4);
+    if (verify("lower guard", p, 0, GUARD, 0, 7) ||
+        verify("upper guard", p, PAGES - GUARD, PAGES, PAGES - GUARD, 7)) return 1;
+    for (size_t i = GUARD; i < PAGES - GUARD; i++)
+        if (*(uint64_t *)(p + i * 4096)) return 1;
+    fill(p, 0, PAGES, 8);
+    printf("probe: working set reused\n");
+    usleep(250000);
+    int bad = verify("reused", p, 0, PAGES, 0, 8);
+    munmap(p, size);
+    return bad;
+}
+
 /* Every page carries its own stamp, so mapping the wrong page is caught. */
 static int probe_memory(void) {
     size_t size = MEM_PAGES * 4096UL;
@@ -639,6 +663,8 @@ int main(int argc, char **argv) {
             printf("probe: BPF %s\n", probe_bpf() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--jit"))
             printf("probe: JIT %s\n", probe_jit() ? "FAIL" : "PASS");
+        if (argc >= 2 && !strcmp(argv[1], "--reclaim"))
+            printf("probe: reclaim %s\n", probe_reclaim() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--memory")) {
             mkdir("/proc", 0555);
             mount("proc", "/proc", "proc", 0, NULL);
