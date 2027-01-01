@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ ${1:-} == --root-disk ]]; then
+    target=$(realpath "${2:?Pass a writable test directory}")
+fi
 work="$PWD/build"
 [[ ${UML_SPIN_US:-100} =~ ^[0-9]{1,6}$ ]] || { echo "Invalid UML_SPIN_US" >&2; exit 2; }
 mkdir -p "$work"/{root/dev,share,run}
@@ -35,6 +38,10 @@ initrd=$work/init.cpio
 memory=128M
 limit=45
 launcher=()
+if [[ ${1:-} == --root-disk ]]; then
+    export UML_RAM_MEMFD=1
+    launcher=(python3 -B ../android/probe_root_disk.py "$target")
+fi
 if [[ ${1:-} == --reclaim ]]; then export UML_RECLAIM=1; fi
 if [[ ${UML_RECLAIM:-0} == 1 ]]; then
     export UML_RAM_MEMFD=1
@@ -100,6 +107,7 @@ timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "u
     "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
     ssl=null panic=1 "${args[@]}" 2>&1 | tee boot.log
 grep -q 'probe: Binder PASS' boot.log
+if [[ ${1:-} == --root-disk ]]; then grep -q 'Mounted root (ext4 filesystem)' boot.log; fi
 if [[ ${1:-} == --shm ]]; then
     grep -q 'probe: display PASS' boot.log
     grep -q 'probe: input PASS' boot.log

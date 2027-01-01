@@ -531,6 +531,11 @@ path containing another matching kernel and stub to test those instead.
 - `bash probe.sh --disk`: also requires `mkfs.ext4` (e2fsprogs). Writes to a
   disposable 64 MiB ext4 image, flushes it, remounts read-only and verifies
   the data. This tests a local file, not USB storage.
+- `bash probe.sh --root-disk /path/to/directory`: creates a disposable 32 MiB
+  image there, passes its open descriptor to UML and boots `/init` directly
+  from the ext4 image, without an initramfs. Use an existing writable directory
+  visible to Termux, never a disk device. A pass on `/sdcard` tests emulated
+  storage only, not an attached USB drive or a file picker provider.
 - `bash probe.sh --shm`: boots the small guest with anonymous RAM, checks
   that partial writes and premature overwrites fail, and verifies every byte
   of the shared frame in the host without starting Android. Also checks input
