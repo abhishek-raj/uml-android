@@ -40,6 +40,8 @@ the same test on the old and the fixed kernel.
 Still open:
 
 - `probe.sh --threads` fails with `UML_SECCOMP=off` (ptrace mode), on the old kernel too.
+- Android ends guests that exceed its child process limit (`Trimming phantom processes` in logcat),
+  seen while Android 16 booted. Turn on "Disable child process restrictions" before using a guest.
 - In ptrace mode, `SIGBUS` still reports the address of an earlier page fault.
 
 ## Proposed milestones
