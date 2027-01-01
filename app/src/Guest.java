@@ -568,13 +568,17 @@ final class Guest {
         if (running == null || state != State.RUNNING) return null;
         String[] values = Native.mconsole(image.dir + "/run/android/mconsole", "proc uml_ram")
                 .trim().split("\\s+");
-        if (running != uml || state != State.RUNNING || values.length != 4) return null;
+        if (running != uml || state != State.RUNNING || values.length < 4) return null;
         try {
             // The memfd length also includes UML's reserved address gap, not usable RAM.
-            return (Long.parseLong(values[0]) / 1024) + " MiB backed / " +
+            String usage = (Long.parseLong(values[0]) / 1024) + " MiB backed / " +
                     memoryLimit + " MiB limit\n" +
                     (Long.parseLong(values[2]) / 1024) + " MiB available in guest  ·  Reclaim " +
                     (values[3].equals("1") ? "on" : "off");
+            if (values.length >= 6 && Long.parseLong(values[4]) > 0)
+                usage += "\nCache trims: " + values[4] + "  ·  " + (Long.parseLong(values[5]) / 1024)
+                        + " MiB freed in guest since boot";
+            return usage;
         } catch (NumberFormatException e) {
             throw new IOException("Invalid memory counters", e);
         }

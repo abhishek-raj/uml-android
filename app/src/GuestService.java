@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 
 /** Keeps the guest running while the app is minimized. */
 public final class GuestService extends Service {
@@ -22,18 +23,16 @@ public final class GuestService extends Service {
     private PowerManager.WakeLock awake;
     private int latest;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private boolean pressured;
+    private MemoryPressure pressure = new MemoryPressure();
     private final Runnable pressureCheck = new Runnable() {
         @Override public void run() {
             Guest guest = Guest.get(GuestService.this);
             if (guest.state() != Guest.State.RUNNING || !guest.selected().settings.reclaim()) return;
             ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
             getSystemService(ActivityManager.class).getMemoryInfo(info);
-            long margin = info.availMem - info.threshold;
-            if (!pressured && (info.lowMemory || margin < (128L << 20)))
-                pressured = guest.trimCache();
-            else if (!info.lowMemory && margin > (384L << 20))
-                pressured = false;
+            long now = SystemClock.elapsedRealtime();
+            if (pressure.shouldTrim(now, info.availMem, info.threshold, info.lowMemory)
+                    && guest.trimCache()) pressure.requested(now);
             handler.postDelayed(this, 10000);
         }
     };
@@ -67,7 +66,7 @@ public final class GuestService extends Service {
             guest.stop();
             if (guest.state() == Guest.State.STOPPED) stopSelf(id);
         } else if (guest.start(requested, () -> getMainExecutor().execute(this::finished))) {
-            pressured = false;
+            pressure = new MemoryPressure();
             if (!awake.isHeld()) awake.acquire();
         } else if (guest.state() == Guest.State.STOPPED) {
             stopSelf(id);

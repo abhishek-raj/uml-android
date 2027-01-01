@@ -17,6 +17,8 @@
 static bool enabled __initdata;
 static bool failed;
 static bool active;
+static atomic_long_t trims = ATOMIC_LONG_INIT(0);
+static atomic_long_t trimmed = ATOMIC_LONG_INIT(0);
 
 static int show_memory(struct seq_file *out, void *unused)
 {
@@ -26,8 +28,9 @@ static int show_memory(struct seq_file *out, void *unused)
 
 	if (fd < 0 || os_stat_fd(fd, &st))
 		return -EIO;
-	seq_printf(out, "%llu %llu %ld %d\n", st.ust_blocks / 2, st.ust_size >> 10,
-		   si_mem_available() * (PAGE_SIZE / 1024L), active && !READ_ONCE(failed));
+	seq_printf(out, "%llu %llu %ld %d %ld %ld\n", st.ust_blocks / 2, st.ust_size >> 10,
+		   si_mem_available() * (PAGE_SIZE / 1024L), active && !READ_ONCE(failed),
+		   atomic_long_read(&trims), atomic_long_read(&trimmed));
 	return 0;
 }
 
@@ -75,6 +78,7 @@ static void trim_cache(struct work_struct *work)
 	unsigned long target, freed;
 	int swappiness = 0;
 
+	atomic_long_inc(&trims);
 	if (READ_ONCE(failed) || mem_cgroup_disabled() || cached <= reserve)
 		return;
 	target = min_t(unsigned long, (cached - reserve) / 2, SZ_16M / PAGE_SIZE);
@@ -82,6 +86,7 @@ static void trim_cache(struct work_struct *work)
 		return;
 	freed = try_to_free_mem_cgroup_pages(root_mem_cgroup, target, GFP_NOIO,
 					     MEMCG_RECLAIM_PROACTIVE, &swappiness);
+	atomic_long_add(freed * (PAGE_SIZE / 1024), &trimmed);
 	pr_info("uml-reclaim: pressure trim freed %lu KiB of guest memory\n",
 		freed * (PAGE_SIZE / 1024));
 }

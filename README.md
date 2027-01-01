@@ -173,8 +173,10 @@ assets. It needs the tools listed above plus
   at least 64 KiB to Android. Linux isolates the blocks from its allocator
   before UML removes the backing from the RAM file. They can be allocated again
   without rebooting. The app also checks Android's available memory every ten
-  seconds. Within 128 MiB of the low-memory threshold, it requests one guest
-  cache trim and waits for 384 MiB of headroom before rearming. **Trim guest
+  seconds. Within 128 MiB of the low-memory threshold, it requests a guest
+  cache trim. If Android reports low memory it can retry twice, at least 30
+  seconds apart. It rearms above 384 MiB of headroom. The launcher shows the
+  cumulative guest cache freed, not current host memory savings. **Trim guest
   cache** requests the same operation manually. The guest targets up to 16 MiB
   per request when it has enough inactive file cache, without requesting swap.
   Actual reclaimed blocks vary; reopening cached files can be slower.
