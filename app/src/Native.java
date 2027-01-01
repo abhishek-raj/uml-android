@@ -31,7 +31,7 @@ final class Native {
     static native boolean present(Surface surface, long frame, long buffers, boolean again, int width, int height);
     static native long shareBuffers(int socket, int width, int height);
     static native void releaseBuffers(long buffers);
-    static native long openDisplay(Surface surface, long buffers);
+    static native long openDisplay(Surface surface, long buffers, boolean encoder);
     static native void closeDisplay(long display);
     static native boolean drawDisplay(long display, long frame, boolean again);
 }

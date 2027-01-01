@@ -545,6 +545,10 @@ path containing another matching kernel and stub to test those instead.
   avoids CPU readback on compatible frames, not all GPU copies. Unsupported frames
   and devices fall back to the shared CPU framebuffer. The graphics check measures
   the first blit, not end-to-end display latency.
+  With Alpine running in this mode, close the viewer and choose **Check H.264
+  encoder** on the launcher. It sends a guest frame straight to a hardware
+  encoder surface, reports the codec and keyframe size, and discards the result.
+  It does not capture the phone screen, save a recording or open a network port.
   An animated page in Firefox showed 16-59 frames per second this way on a Galaxy S24 FE, and
   4-14 on the CPU.
 - `bash probe.sh --maps`: uses more pages than the host allows mappings per process

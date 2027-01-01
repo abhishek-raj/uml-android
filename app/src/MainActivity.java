@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private Settings settings;
     private TextView status, warning, output;
     private LinearLayout controls;
-    private Button resolution;
+    private Button resolution, encoder;
     private static final int BACKGROUND = 0xff0d121b, PANEL = 0xff192231,
             INK = 0xfff2f6ff, MUTED = 0xffa7b8ce, ACCENT = 0xff76e2c5, RED = 0xffffa9a5;
     private Button version, main, install, stop, memory, cores, waiting, graphics, reset, check, checkGraphics;
@@ -132,6 +132,13 @@ public final class MainActivity extends Activity {
         main.setGravity(Gravity.CENTER);
         main.setTypeface(Typeface.DEFAULT_BOLD);
         install = button(hero, "Install an app from this phone…", v -> chooseApp());
+        encoder = button(hero, "Check H.264 encoder", v -> run(() -> {
+            try {
+                return guest.checkEncoder();
+            } catch (java.io.IOException | RuntimeException e) {
+                return "Video check failed: " + e.getMessage();
+            }
+        }));
         stop = button(hero, "", v -> guest.stop());
         style(stop, PANEL, RED);
         controls = new LinearLayout(this);
@@ -192,6 +199,7 @@ public final class MainActivity extends Activity {
         main.setEnabled(stopped || state == Guest.State.RUNNING || state == Guest.State.BOOTING);
         install.setVisibility(state == Guest.State.RUNNING && !image.alpine() ? View.VISIBLE : View.GONE);
         install.setEnabled(!guest.installing());
+        encoder.setVisibility(state == Guest.State.RUNNING && settings.sharedGpu() ? View.VISIBLE : View.GONE);
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setText("Stop " + name);
         stop.setEnabled(state != Guest.State.STOPPING);
@@ -208,7 +216,7 @@ public final class MainActivity extends Activity {
 
     private String childLimit() {
         return ProcessLimit.active(this) ? "Your phone limits background processes and may "
-                + "stop Android while it runs. " + ProcessLimit.fix() : "";
+                + "stop the guest while it runs. " + ProcessLimit.fix() : "";
     }
 
     private void start(Image image) {
@@ -405,12 +413,14 @@ public final class MainActivity extends Activity {
     private void run(Supplier<String> test) {
         check.setEnabled(false);
         checkGraphics.setEnabled(false);
+        encoder.setEnabled(false);
         output.setText("");
         new Thread(() -> {
             log("\n" + test.get());
             runOnUiThread(() -> {
                 check.setEnabled(true);
                 checkGraphics.setEnabled(true);
+                encoder.setEnabled(true);
             });
         }, "uml-check").start();
     }

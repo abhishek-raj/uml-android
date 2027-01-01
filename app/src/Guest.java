@@ -520,7 +520,7 @@ final class Guest {
                     if (generation != session || !surface.isValid()) return;
                     // Android's tagged native pointers can be negative Java longs.
                     if (buffers != 0 && display == 0 && !fallback) {
-                        display = Native.openDisplay(surface, buffers);
+                        display = Native.openDisplay(surface, buffers, false);
                         fallback = display == 0;
                     }
                     if (display != 0 && !Native.drawDisplay(display, frame, again)) {
@@ -540,6 +540,33 @@ final class Guest {
                 rendering = false;
                 frameLock.notifyAll();
             }
+        }
+    }
+
+    /** Encode the retained frame only. Do not compete with a running screen for slots. */
+    String checkEncoder() throws IOException {
+        Settings.Resolution size;
+        long session;
+        synchronized (frameLock) {
+            if (rendering || buffers == 0 || state != State.RUNNING)
+                throw new IOException("Close the viewer and start Alpine with Shared GPU buffers.");
+            size = frameSize;
+            session = generation;
+        }
+        try (VideoEncoder encoder = new VideoEncoder(size)) {
+            synchronized (frameLock) {
+                if (rendering || session != generation || state != State.RUNNING)
+                    throw new IOException("The guest display is busy.");
+                long display = Native.openDisplay(encoder.surface, buffers, true);
+                if (display == 0) throw new IOException("Cannot open the encoder surface.");
+                try {
+                    if (!Native.drawDisplay(display, frame, true))
+                        throw new IOException("Cannot draw to the encoder surface.");
+                } finally {
+                    Native.closeDisplay(display);
+                }
+            }
+            return encoder.checkFrame();
         }
     }
 
