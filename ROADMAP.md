@@ -13,7 +13,8 @@ the table with the relevant ID, commit and remaining work. See the
 ## How we work on it
 
 - Update this file with every feature commit: **Done**, or a progress note.
-- Use quick checks while developing. Exact gains are measured at the end by
+- Use quick checks while developing: stop as soon as one short run shows which is
+  faster, and don't average. Repeat runs only to catch rare failures. Exact gains are measured at the end by
   building specific commits (#24), without other load on the phone.
 - A new test must also be seen to fail, on the old code or a deliberately broken
   build, before its pass counts.
@@ -103,8 +104,10 @@ remain. #12: `4761233` adds a baseline; the separate parallel test kernel
 runs one lane per guest CPU for a multithreaded process. The invalidation in
 `2f8e66f` did not work, and its test could not fail; both are replaced. The new
 version passed 34 four-CPU stress runs and 420 deliberate stub kills.
-Still open: why a stub once died by itself (not seen again), real applications,
-their actual gain, and an app setting. #17: `6abe431` reduces idle stream
+In one quick run in a RAM-only Alpine guest with four CPUs, `pigz`, `xz`, `7z` and
+`zstd` with four threads took 0.8, 4.3, 4.2 and 1.9 s, against 4.6, 13.0, 14.5 and
+2.8 s on the normal kernel. Still open: why a stub once died by itself (not seen
+again), persistent disks, desktop and Android apps, and an app setting. #17: `6abe431` reduces idle stream
 refreshes. #21: `3bb41b3` sizes Alpine zram at startup only. #22: `8a01688` and `83fc13b` show live
 RAM and trim counters. #24: `5ae3d16` adds quick development checks;
 use full runs for final comparisons.
