@@ -56,8 +56,10 @@ static void read_back(struct object screen) {
     finish(screen);
 }
 
-int gpu_guest(void) {
+int gpu_guest(int quick) {
     static double wall[FRAMES], sending[FRAMES], trip[TRIPS];
+    const int trips = quick ? 20 : TRIPS, frames = quick ? 12 : FRAMES, copies = quick ? 2 : 20;
+    if (quick) printf("probe: gpu quick sample, not a benchmark\n");
     gpu = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     if (gpu < 0) fail("no guest GPU: %s", strerror(errno));
     int three_d = 0;
@@ -107,7 +109,7 @@ int gpu_guest(void) {
     check("Drawing beside another program", pixels, W, 1);
     close(second);
 
-    for (int i = 0; i < TRIPS; ++i) {
+    for (int i = 0; i < trips; ++i) {
         double start = now();
         put(0);
         submit(&vertices, 1);
@@ -126,11 +128,11 @@ int gpu_guest(void) {
     memset(pixels, 0, W * H * 4);
     read_back(screen);
     check("After large commands", pixels, W, 1);
-    qsort(trip, TRIPS, sizeof(*trip), compare);
+    qsort(trip, trips, sizeof(*trip), compare);
     printf("probe: gpu empty round trip %.3f ms, slowest 5%% %.3f ms\n",
-           trip[TRIPS / 2], trip[TRIPS * 95 / 100]);
+           trip[trips / 2], trip[trips * 95 / 100]);
 
-    for (int frame = -10; frame < FRAMES; ++frame) {
+    for (int frame = quick ? -2 : -10; frame < frames; ++frame) {
         double start = now();
         busy_screen(frame);
         submit(both, 2);
@@ -141,14 +143,14 @@ int gpu_guest(void) {
             wall[frame] = now() - start;
         }
     }
-    qsort(wall, FRAMES, sizeof(*wall), compare);
-    qsort(sending, FRAMES, sizeof(*sending), compare);
+    qsort(wall, frames, sizeof(*wall), compare);
+    qsort(sending, frames, sizeof(*sending), compare);
     printf("probe: gpu frame %.1f ms, slowest 5%% %.1f ms, %.1f ms of it sending\n",
-           wall[FRAMES / 2], wall[FRAMES * 95 / 100], sending[FRAMES / 2]);
+           wall[frames / 2], wall[frames * 95 / 100], sending[frames / 2]);
 
     double start = now();
-    for (int i = 0; i < 20; ++i) read_back(screen);
-    printf("probe: gpu copy back %.1f ms\n", (now() - start) / 20);
+    for (int i = 0; i < copies; ++i) read_back(screen);
+    printf("probe: gpu copy back %.1f ms\n", (now() - start) / copies);
     close(gpu);
     return 0;
 }

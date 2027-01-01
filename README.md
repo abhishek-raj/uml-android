@@ -370,6 +370,10 @@ python3 android/benchmark.py <build/viewer.log
 ```
 
 The benchmark draws a moving bar on a guest Surface in 15-second runs.
+For a quick development check, `python3 android/benchmark.py --quick <build/viewer.log`
+samples just the current transport for three seconds. Use a guest built with the
+updated viewer. `bash probe.sh --gpu --quick` keeps the guest pixel checks but
+shortens GPU timing loops. Omit `--quick` for comparisons between commits.
 Shared mode measures mirror only, then shared delivery twice. File mode
 measures mirror only, JPEG, raw, raw, JPEG to compare formats in reverse order.
 To shorten or reorder it, pass modes as arguments, e.g.

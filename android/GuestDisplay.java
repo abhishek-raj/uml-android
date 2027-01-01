@@ -140,7 +140,7 @@ public final class GuestDisplay {
     }
 
     // A continuous producer avoids mistaking a static launcher for a slow renderer.
-    private void animate() throws IOException {
+    private void animate(int durationMs) throws IOException {
         SurfaceControl layer = new SurfaceControl.Builder().setName("UML benchmark")
                 .setBufferSize(WIDTH, HEIGHT).setFormat(PixelFormat.RGBA_8888).build();
         Surface surface = new Surface(layer);
@@ -150,7 +150,7 @@ public final class GuestDisplay {
             paint.setColor(0xff4bd2bb);
             int posted = 0;
             long start = SystemClock.elapsedRealtime();
-            while (SystemClock.elapsedRealtime() - start < 15000) {
+            while (SystemClock.elapsedRealtime() - start < durationMs) {
                 Canvas canvas = surface.lockCanvas(null);
                 try {
                     canvas.drawColor(0xff20273c);
@@ -208,8 +208,8 @@ public final class GuestDisplay {
                     if (EVENT.delete()) {
                         if ("stats".equals(command)) {
                             snapshot(0);
-                        } else if ("animate".equals(command)) {
-                            animate();
+                        } else if ("animate".equals(command) || "animate-quick".equals(command)) {
+                            animate("animate-quick".equals(command) ? 3000 : 15000);
                         } else {
                             dispatch(command.split(" "));
                         }

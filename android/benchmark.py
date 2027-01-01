@@ -31,7 +31,7 @@ def request(url, path, headers):
         conn.close()
 
 
-def measure(url, share, mode):
+def measure(url, share, mode, quick=False):
     (share / "active").unlink(missing_ok=True)
     raw = share / "raw"
     if mode == "raw":
@@ -55,7 +55,7 @@ def measure(url, share, mode):
     if mode == "shm":
         # Exclude the previous run's cached snapshot from the new sample.
         headers["If-None-Match"] = f'"shm-{before[3]}"'
-    result = command(share, "animate")
+    result = command(share, "animate-quick" if quick else "animate")
     while not result.exists():
         if time.monotonic() >= deadline:
             raise TimeoutError("Guest animation timed out; check boot.log")
@@ -112,14 +112,20 @@ if __name__ == "__main__":
         raise SystemExit("Invalid viewer URL")
     shared = page.getheader("X-UML-Transport") == "shm"
     defaults = ["mirror", "shm", "shm"] if shared else ["mirror", "jpeg", "raw", "raw", "jpeg"]
-    modes = sys.argv[1:] or defaults
+    quick = "--quick" in sys.argv[1:]
+    modes = [arg for arg in sys.argv[1:] if arg != "--quick"]
+    if quick:
+        print("Quick sample (3 seconds per mode); not a final benchmark.")
+        modes = modes or ["shm" if shared else "raw" if (share / "raw").exists() else "jpeg"]
+    else:
+        modes = modes or defaults
     if not set(modes) <= set(defaults):
         raise SystemExit(f"Available modes for this guest: {', '.join(sorted(set(defaults)))}")
     raw = share / "raw"
     was_raw = raw.exists()
     try:
         for mode in modes:
-            measure(url, share, mode)
+            measure(url, share, mode, quick)
     finally:
         (share / "active").unlink(missing_ok=True)
         if was_raw:

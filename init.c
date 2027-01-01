@@ -533,13 +533,13 @@ static int probe_memory(void) {
     return bad | (umount("/mnt") != 0);
 }
 
-int gpu_guest(void);
+int gpu_guest(int quick);
 
 /* A child, because the shared drawing code exits on failure. */
-static int probe_gpu(void) {
+static int probe_gpu(int quick) {
     int status;
     pid_t pid = fork();
-    if (!pid) _exit(gpu_guest());
+    if (!pid) _exit(gpu_guest(quick));
     return pid < 0 || waitpid(pid, &status, 0) != pid || status;
 }
 
@@ -632,7 +632,7 @@ int main(int argc, char **argv) {
         if (argc >= 2 && !strcmp(argv[1], "--nested"))
             printf("probe: nested %s\n", probe_nested(argv + 2) ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--gpu"))
-            printf("probe: gpu %s\n", probe_gpu() ? "FAIL" : "PASS");
+            printf("probe: gpu %s\n", probe_gpu(argc > 2 && !strcmp(argv[2], "--quick")) ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--ashmem"))
             printf("probe: ashmem %s\n", probe_ashmem() ? "FAIL" : "PASS");
         if (argc >= 2 && !strcmp(argv[1], "--bpf"))

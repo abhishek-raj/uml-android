@@ -50,6 +50,7 @@ if [[ ${1:-} == --gpu ]]; then
     for _ in {1..100}; do [[ -S $socket ]] && break; sleep .05; done
     disk=("virtio_uml.device=$socket:16")
     args=(-- --gpu)
+    if [[ ${2:-} == --quick ]]; then args+=(--quick); fi
 fi
 if [[ ${1:-} == --nested ]]; then
     args=(-- "$@")
