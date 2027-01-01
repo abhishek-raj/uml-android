@@ -14,7 +14,7 @@ span {flex:1;font-size:14px;color:#a7b8ce}
 button {min-height:44px;border:0;border-radius:12px;padding:0 14px;font:inherit;
         background:#27364a;color:#76e2c5}
 </style>
-<main><canvas aria-label="Alpine desktop"></canvas></main>
+<main><canvas tabindex="0" aria-label="Alpine desktop"></canvas></main>
 <nav><span>Connecting…</span><button data-key="BACK">Back</button>
 <button data-key="HOME">Apps</button><button data-key="WAKEUP">Wake</button></nav>
 <script>
@@ -31,8 +31,16 @@ function fit() {
 new ResizeObserver(fit).observe(canvas.parentElement);
 async function send(event) {
   if (!connected) return;
-  if (event.startsWith('move/') && pending.length && pending[pending.length-1].startsWith('move/'))
+  const last = pending[pending.length-1] || '';
+  if ((event.startsWith('move/') && last.startsWith('move/')) ||
+      (event.startsWith('mouse/') && last.startsWith('mouse/') && last.slice(-1) === event.slice(-1)))
     pending.pop();
+  if (pending.length >= 64) {
+    pending.length = 0;
+    pending.push('cancel');
+    pointer = null;
+    return;
+  }
   pending.push(event);
   if (sending) return;
   sending = true;
@@ -52,23 +60,53 @@ function point(event) {
   return position((event.clientX-r.left)/r.width,canvas.width) + '/' +
          position((event.clientY-r.top)/r.height,canvas.height);
 }
+function mouse(e) {
+  return 'mouse/' + point(e) + '/' + (e.buttons & 7);
+}
 canvas.onpointerdown = e => {
   if (!connected || pointer !== null) return;
+  canvas.focus({preventScroll:true});
   pointer = e.pointerId;
   canvas.setPointerCapture(pointer);
-  send('down/' + point(e));
+  send(e.pointerType === 'mouse' ? mouse(e) : 'down/' + point(e));
 };
-canvas.onpointermove = e => { if (e.pointerId === pointer) send('move/' + point(e)); };
+canvas.onpointermove = e => {
+  if (e.pointerType === 'mouse') send(mouse(e));
+  else if (e.pointerId === pointer) send('move/' + point(e));
+};
 canvas.onpointerup = e => {
   if (e.pointerId !== pointer) return;
   pointer = null;
-  send('up/' + point(e));
+  send(e.pointerType === 'mouse' ? mouse(e) : 'up/' + point(e));
 };
 canvas.onlostpointercapture = canvas.onpointercancel = () => {
   if (pointer !== null) send('cancel');
   pointer = null;
 };
 canvas.oncontextmenu = e => e.preventDefault();
+canvas.onwheel = e => {
+  if (!connected) return;
+  e.preventDefault();
+  send(`wheel/${Math.sign(e.deltaX)}/${-Math.sign(e.deltaY)}`);
+};
+const keys = {Escape:1,Minus:12,Equal:13,Backspace:14,Tab:15,BracketLeft:26,BracketRight:27,
+  Enter:28,ControlLeft:29,Semicolon:39,Quote:40,Backquote:41,ShiftLeft:42,Backslash:43,
+  Comma:51,Period:52,Slash:53,ShiftRight:54,AltLeft:56,Space:57,CapsLock:58,F11:87,F12:88,
+  NumpadEnter:96,ControlRight:97,AltRight:100,Home:102,ArrowUp:103,PageUp:104,ArrowLeft:105,
+  ArrowRight:106,End:107,ArrowDown:108,PageDown:109,Insert:110,Delete:111,MetaLeft:125,MetaRight:126};
+for (const [row,start] of [['QWERTYUIOP',16],['ASDFGHJKL',30],['ZXCVBNM',44]])
+  Array.from(row).forEach((letter,i) => keys['Key'+letter] = start+i);
+for (let i=0;i<10;i++) {
+  keys['Digit'+((i+1)%10)] = 2+i;
+  keys['F'+(i+1)] = 59+i;
+}
+canvas.onkeydown = canvas.onkeyup = e => {
+  if (!connected || !Object.hasOwn(keys,e.code)) return;
+  e.preventDefault();
+  if (!e.repeat) send(`key/${keys[e.code]}/${e.type === 'keydown' ? 1 : 0}`);
+};
+canvas.onblur = () => { pointer = null; send('cancel'); };
+window.addEventListener('blur', () => { pointer = null; send('cancel'); });
 document.querySelectorAll('button').forEach(b => b.onclick = () => send(b.dataset.key));
 
 async function play() {

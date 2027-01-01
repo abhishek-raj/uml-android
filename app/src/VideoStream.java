@@ -3,8 +3,8 @@ package dev.rajab.umlapp;
 import android.os.SystemClock;
 import android.util.Base64;
 
-import java.io.IOException;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -83,7 +83,14 @@ final class VideoStream implements AutoCloseable {
         String key = route.substring(6);
         if (key.equals("BACK") || key.equals("HOME") || key.equals("WAKEUP") || key.equals("cancel"))
             return key;
-        if (!key.matches("(down|move|up)/[0-9]{1,4}/[0-9]{1,4}")) return null;
+        if (key.matches("wheel/-?[0-9]{1,2}/-?[0-9]{1,2}")) return key.replace('/', ' ');
+        if (key.matches("key/[0-9]{1,3}/[01]")) {
+            int code = Integer.parseInt(key.split("/")[1]);
+            if (code < 1 || code > 127 || (code >= 113 && code <= 116)) return null;
+            return key.replace('/', ' ');
+        }
+        if (!key.matches("((down|move|up)/[0-9]{1,4}/[0-9]{1,4}|mouse/[0-9]{1,4}/[0-9]{1,4}/[0-7])"))
+            return null;
         String[] fields = key.split("/");
         if (Integer.parseInt(fields[1]) >= size.width || Integer.parseInt(fields[2]) >= size.height)
             return null;

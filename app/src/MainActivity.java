@@ -153,7 +153,7 @@ public final class MainActivity extends Activity {
                 return "Video check failed: " + e.getMessage();
             }
         }));
-        browser = button(hero, "Start browser viewer with touch", v -> startVideo(true));
+        browser = button(hero, "Start browser viewer with input", v -> startVideo(true));
         video = button(hero, "", v -> startVideo(false));
         address = text(hero, 14, MUTED);
         address.setTextIsSelectable(true);
@@ -261,7 +261,7 @@ public final class MainActivity extends Activity {
         video.setVisibility(canStream ? View.VISIBLE : View.GONE);
         video.setText(stream == null ? "Start local H.264 stream" : "Stop video stream");
         address.setVisibility(stream == null ? View.GONE : View.VISIBLE);
-        address.setText(stream == null ? "" : (stream.interactive() ? "Browser with touch" : "Video only")
+        address.setText(stream == null ? "" : (stream.interactive() ? "Browser with input" : "Video only")
                 + " · This phone or SSH tunnel\n" + stream.url());
         stop.setVisibility(stopped ? View.GONE : View.VISIBLE);
         stop.setText("Stop " + name);

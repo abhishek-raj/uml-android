@@ -574,10 +574,13 @@ path containing another matching kernel and stub to test those instead.
   that same port through an authenticated SSH connection to the phone first.
   The URL grants access; keep it private. Opening the guest screen, stopping the
   stream or shutting down the guest invalidates it. Each new stream gets a new URL.
-  **Start browser viewer with touch** creates a separate, interactive session.
+  **Start browser viewer with input** creates a separate, interactive session.
   Open its URL in a browser with WebCodecs H.264 decoding on localhost (or over
-  the same SSH tunnel). Anyone with that URL and local access can see and touch
-  the guest. Use the video-only option when you don't want to allow input.
+  the same SSH tunnel). Click the canvas to focus it for physical keyboard
+  input. Touch, mouse buttons and wheel events control the Linux desktop.
+  Anyone with that URL and local access can view and control the guest. Use
+  video-only mode when you don't want to allow input. Both modes send a
+  periodic refresh instead of continually encoding an unchanged desktop.
   An animated page in Firefox showed 16-59 frames per second this way on a Galaxy S24 FE, and
   4-14 on the CPU.
 - `bash probe.sh --maps`: uses more pages than the host allows mappings per process

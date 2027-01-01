@@ -90,7 +90,7 @@ public final class GuestService extends Service {
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle(MainActivity.describe(guest))
                 .setContentText(stream == null ? null : stream.interactive()
-                        ? "Browser viewer with touch enabled" : "Local video stream enabled")
+                        ? "Browser viewer with input enabled" : "Local video stream enabled")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
