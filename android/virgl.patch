@@ -79,6 +79,16 @@ index 4bf88e0..d2080b8 100644
     if (getenv("VIRGL_USE_INTEGER"))
        return true;
  
+@@ -11371,6 +11386,8 @@
+ #ifdef HAVE_EPOXY_EGL_H
+    int fence_fd = -1;
++   /* A threaded wait can retire the fence before export finds it.
++    * Success without an fd leaves nothing for the export table to dup. */
+-   if (vrend_renderer_export_ctx0_fence(fence_id, &fence_fd) == 0 &&
++   if (vrend_renderer_export_ctx0_fence(fence_id, &fence_fd) == 0 && fence_fd >= 0 &&
+        virgl_fence_set_fd(fence_id, fence_fd))
+       virgl_error("failed to export fence sync object\n");
+    if (fence_fd != -1)
 diff --git a/src/vrend/vrend_winsys.c b/src/vrend/vrend_winsys.c
 index d4c9b9e..eb3ba56 100644
 --- a/src/vrend/vrend_winsys.c
