@@ -177,6 +177,7 @@ static int probe_overlap(void) {
                 atomic_store(&r.abort, 1);
                 goto done;
             }
+
         }
         atomic_store(&r.turn, i + 1);
     }
@@ -184,6 +185,32 @@ done:
     if (pthread_join(thread, NULL)) return 1;
     printf("probe: %u atomic handoffs\n", atomic_load(&r.turn));
     return atomic_load(&r.turn) != 8192;
+}
+
+static void *invalidate_worker(void *arg) {
+    volatile char *page = arg;
+    for (unsigned i = 0; i < 10000000; ++i) {
+        char c = *page;
+        if (c < 0) _exit(1);
+    }
+    return NULL;
+}
+
+static int probe_active_invalidation(void) {
+    volatile char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 1;
+    *page = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, invalidate_worker, (void *)page)) return 1;
+    for (unsigned i = 0; i < 8; i++) {
+        if (mprotect((void *)page, 4096, PROT_NONE) ||
+            mprotect((void *)page, 4096, PROT_READ | PROT_WRITE)) return 1;
+        *page = 1;
+    }
+    if (pthread_join(t, NULL)) return 1;
+    puts("probe: active peer invalidation PASS");
+    return munmap((void *)page, 4096);
 }
 
 /* Both address spaces have the same virtual addresses but distinct private
@@ -232,8 +259,8 @@ static int probe_threads(int parallel) {
     if (!single.elapsed) return 1;
     if (probe_pair(single.elapsed, single.result, 1) || probe_pair(single.elapsed, single.result, 0))
         return 1;
-    return thread_mappings() || (parallel && (probe_overlap() || probe_forked_threads() ||
-                                              probe_exec_threads()));
+    return thread_mappings() || (parallel && (probe_overlap() || probe_active_invalidation() ||
+                                              probe_forked_threads() || probe_exec_threads()));
 }
 
 static void benchmark(void) {

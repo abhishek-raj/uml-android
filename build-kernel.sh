@@ -40,7 +40,7 @@ if [[ ! -f .patched ]]; then
                     arch/um/os-Linux/smp.c \
                     arch/arm64/um/asm/processor.h arch/arm64/um/signal.c \
                     arch/um/include/shared/skas/mm_id.h arch/um/kernel/skas/mmu.c arch/um/kernel/trap.c \
-                    arch/um/kernel/skas/process.c arch/um/kernel/tlb.c arch/um/kernel/time.c \
+                    arch/um/include/asm/tlbflush.h arch/um/kernel/skas/process.c arch/um/kernel/tlb.c arch/um/kernel/time.c \
                     arch/um/kernel/smp.c arch/um/kernel/reboot.c arch/um/os-Linux/skas/mem.c; do
             curl -fsSL --create-dirs -o "linux/$path" \
                 "https://raw.githubusercontent.com/abhishek-raj/linux-um-arm64/$kernel/$path"

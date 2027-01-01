@@ -1,15 +1,39 @@
+--- a/arch/um/include/asm/tlbflush.h
++++ b/arch/um/include/asm/tlbflush.h
+@@ -32,4 +32,5 @@
+ 
+ extern int um_tlb_sync(struct mm_struct *mm);
++extern void uml_flush_page(struct mm_struct *mm, unsigned long start, unsigned long end);
+ 
+ extern void flush_tlb_all(void);
+@@ -39,5 +40,5 @@
+ 				  unsigned long address)
+ {
+-	um_tlb_mark_sync(vma->vm_mm, address, address + PAGE_SIZE);
++	uml_flush_page(vma->vm_mm, address, address + PAGE_SIZE);
+ }
+ 
+@@ -45,5 +46,5 @@
+ 				   unsigned long start, unsigned long end)
+ {
+-	um_tlb_mark_sync(vma->vm_mm, start, end);
++	uml_flush_page(vma->vm_mm, start, end);
+ }
+ 
 --- a/arch/um/kernel/skas/mmu.c
 +++ b/arch/um/kernel/skas/mmu.c
-@@ -17,4 +17,8 @@
+@@ -17,4 +17,10 @@
  #include <skas.h>
  #include <stub-data.h>
 +#include <init.h>
 +#include <linux/rwsem.h>
 +#include <linux/hashtable.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
 +#include <asm/tlbflush.h>
  
  /* Ensure the stub_data struct covers the allocated area */
-@@ -24,4 +28,90 @@
+@@ -24,4 +30,128 @@
  static struct list_head mm_list;
  
 +/* Disposable initramfs experiment only: one extra lane per address space.
@@ -26,6 +50,7 @@
 +static DEFINE_HASHTABLE(pairs, 6);
 +
 +struct mm_id *uml_peer(struct mm_id *id);
++void uml_flush_page(struct mm_struct *mm, unsigned long start, unsigned long end);
 +struct mm_id *uml_execution_id(struct mm_id *id);
 +void uml_enter_userspace(struct mm_id *id);
 +void uml_leave_userspace(struct mm_id *id);
@@ -98,9 +123,46 @@
 +	exit_turnstile(id);
 +}
 +
++/* Invalidation may happen from the leader while the worker lane is executing
++ * a long syscall-free userspace loop. A timer interrupt sends that lane back
++ * to its handoff. We only wait if it owns its turnstile. */
++void uml_invalidate(struct mm_struct *mm)
++{
++	struct lane_pair *pair;
++	struct mm_id *target, *mine;
++	struct mutex *lock;
++	int i;
++
++	if (!mm || in_interrupt() || current->mm == NULL)
++		return;
++	pair = lookup_pair(&mm->context.id);
++	if (!pair)
++		return;
++	mine = current_mm_id();
++	target = mine == &pair->worker.id ? &mm->context.id : &pair->worker.id;
++	if (target == mine) return;
++	lock = __get_turnstile(target);
++	if (mutex_trylock(lock)) {
++		mutex_unlock(lock);
++		return;
++	}
++	os_alarm_process(target->pid);
++	for (i = 0; i < 100; i++) {
++		if (mutex_trylock(lock)) {
++			um_tlb_sync(mm);
++			mutex_unlock(lock);
++			return;
++		}
++		if (i == 20 || i == 50)
++			os_alarm_process(target->pid);
++		msleep(1);
++	}
++	pr_warn("parallel probe: peer did not leave userspace for invalidation\n");
++}
++
  struct mutex *__get_turnstile(struct mm_id *mm_id)
  {
-@@ -84,7 +174,37 @@
+@@ -84,7 +214,37 @@
  	unmap(new_id, 0, STUB_START);
  
 +	if (parallel_probe && using_seccomp) {
@@ -138,7 +200,7 @@
 +		list_del(&mm->context.list);
  	free_pages(new_id->stack, ilog2(STUB_DATA_PAGES));
   out:
-@@ -124,8 +244,6 @@
+@@ -124,8 +284,6 @@
  }
  
 -void destroy_context(struct mm_struct *mm)
@@ -148,14 +210,14 @@
 -
  	/*
  	 * If init_new_context wasn't called, this will be
-@@ -143,5 +261,5 @@
+@@ -143,5 +301,5 @@
  
  	scoped_guard(spinlock_irqsave, &mm_list_lock)
 -		list_del(&mm->context.list);
 +		list_del(&mmu->list);
  
  	/*
-@@ -192,4 +310,17 @@
+@@ -192,4 +350,17 @@
  }
  
 +void destroy_context(struct mm_struct *mm)
@@ -191,10 +253,11 @@
  
 --- a/arch/um/kernel/tlb.c
 +++ b/arch/um/kernel/tlb.c
-@@ -26,4 +26,19 @@
+@@ -26,4 +26,28 @@
  };
  
 +extern struct mm_id *uml_peer(struct mm_id *id);
++extern void uml_invalidate(struct mm_struct *mm);
 +
 +static int mirror_map(struct mm_id *id, unsigned long addr, unsigned long len,
 +		      int prot, int fd, unsigned long long offset)
@@ -209,9 +272,17 @@
 +	return err ?: unmap(uml_peer(id), addr, len);
 +}
 +
++void uml_flush_page(struct mm_struct *mm, unsigned long start, unsigned long end)
++{
++	um_tlb_mark_sync(mm, start, end);
++	/* init_mm (and builds without the experimental switch) have no peer. */
++	if (uml_peer(&mm->context.id))
++		uml_invalidate(mm);
++}
++
  static int kern_map(struct mm_id *mm_idp,
  		    unsigned long virt, unsigned long len, int prot,
-@@ -175,4 +190,7 @@
+@@ -175,4 +199,7 @@
  		ops.mmap = kern_map;
  		ops.unmap = kern_unmap;
 +	} else if (uml_peer(ops.mm_idp)) {
@@ -219,6 +290,12 @@
 +		ops.unmap = mirror_unmap;
  	} else {
  		ops.mmap = map;
+@@ -222,4 +249,4 @@
+ 
+ 	for_each_vma(vmi, vma)
+-		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
++		uml_flush_page(mm, vma->vm_start, vma->vm_end);
+ }
 --- a/arch/um/kernel/smp.c
 +++ b/arch/um/kernel/smp.c
 @@ -21,4 +21,5 @@
