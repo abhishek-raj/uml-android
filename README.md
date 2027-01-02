@@ -59,6 +59,13 @@ The build fetches the pinned revisions from the forks, not moving upstream
 branches. Keep the corresponding sources and license notices with any
 redistributed kernel builds.
 
+## License
+
+Copyright (C) 2026-2027 abhishek-raj. This repository is licensed under the
+[GNU General Public License, version 2 only](LICENSE), like the Linux kernel.
+`android/virgl.patch` is under virglrenderer's MIT license. Downloaded and bundled
+components keep their own licenses. The app includes the texts.
+
 ## Install a release
 
 Download `uml-android-VERSION.apk` from
