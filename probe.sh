@@ -18,10 +18,6 @@ fetch() {
     echo "$2  $1" | sha256sum -c -
     chmod 700 "$1"
 }
-if [[ ${1:-} == --threads || ${1:-} == --stub-loss ]] && [[ ${2:-} == --parallel ]]; then
-    UML_DIR=$work/parallel
-    [[ -x $UML_DIR/libvmlinux.so ]] || { echo "Run bash build-kernel.sh --parallel-probe first." >&2; exit 1; }
-fi
 if [[ -z ${UML_DIR:-} && -x $work/binder/libvmlinux.so ]]; then
     UML_DIR=$work/binder
 fi
@@ -42,6 +38,9 @@ initrd=$work/init.cpio
 memory=128M
 limit=${UML_LIMIT:-45}
 launcher=()
+lanes=${UML_LANES:-0}
+if [[ ${2:-} == --parallel ]]; then lanes=1; fi
+if (( lanes )); then export UML_RAM_MEMFD=1; fi
 if [[ ${1:-} == --root-disk ]]; then
     export UML_RAM_MEMFD=1
     launcher=(python3 -B ../android/probe_root_disk.py "$target")
@@ -90,21 +89,13 @@ if [[ ${1:-} == --stub-loss ]]; then
     UML_CPUS=${UML_CPUS:-2}
     args=(-- "$1")
     launcher=(python3 -B ../android/probe_stub_loss.py)
-    if [[ ${2:-} == --parallel ]]; then
-        disk=(uml_parallel_probe=1)
-        export UML_RAM_MEMFD=1
-    fi
 fi
 if [[ ${1:-} == --maps ]]; then limit=150; fi # slow without seccomp
 case ${1:-} in
     --threads)
         UML_CPUS=${UML_CPUS:-2}
         args=(-- "$1")
-        if [[ ${2:-} == --parallel ]]; then
-            disk=(uml_parallel_probe=1)
-            args+=(--parallel)
-            export UML_RAM_MEMFD=1
-        fi ;;
+        if (( lanes )); then args+=(--parallel); fi ;;
     --jit|--clock|--ashmem|--bpf|--uffd|--maps|--zram) args=(-- "$1") ;;
 esac
 if [[ ${1:-} == --bench ]]; then
@@ -122,7 +113,7 @@ if [[ ${1:-} == --disk || ${1:-} == --memory ]]; then
     disk=("ubd0=$image")
 fi
 timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "uml_dir=$work/run" \
-    "uml_reclaim=${UML_RECLAIM:-0}" \
+    "uml_reclaim=${UML_RECLAIM:-0}" "uml_lanes=$lanes" \
     "seccomp=${UML_SECCOMP:-auto}" "seccomp_spin=${UML_SPIN_US:-100}" "ncpus=${UML_CPUS:-1}" \
     "hostfs=$work/share" "stub_exe=$UML_DIR/libuml-stub.so" \
     "initrd=$initrd" "${disk[@]}" rdinit=/init con=null con0=null,fd:1 \
@@ -130,8 +121,8 @@ timeout -k 3 "$limit" "${launcher[@]}" "$UML_DIR/libvmlinux.so" "mem=$memory" "u
 grep -q 'probe: Binder PASS' boot.log
 if [[ ${1:-} == --threads ]]; then
     grep -q 'probe: threads PASS' boot.log
-    if [[ ${2:-} == --parallel ]]; then grep -q 'parallel probe: execution lanes ready' boot.log; fi
 fi
+if (( lanes )); then grep -q 'lanes: threads of a program can run' boot.log; fi
 if [[ ${1:-} == --stub-loss ]]; then grep -q 'probe: stub loss PASS' boot.log; fi
 if [[ ${1:-} == --root-disk ]]; then grep -q 'Mounted root (ext4 filesystem)' boot.log; fi
 if [[ ${1:-} == --shm ]]; then

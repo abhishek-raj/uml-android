@@ -19,10 +19,6 @@ cd "$work"
 if [[ ${1:-} != --check-patches ]]; then
     exec 8>kernel-build.lock
     flock -n 8 || { echo "Another kernel build is using $work." >&2; exit 1; }
-    if [[ -f .parallel-active ]]; then
-        echo "Interrupted parallel probe build. Restore the patched sources before continuing." >&2
-        exit 1
-    fi
 fi
 if [[ ! -f .patched ]]; then
     mkdir -p linux haven
@@ -120,30 +116,22 @@ if [[ ! -f .map-limit-patched ]]; then
     patch --batch --forward -d linux -p1 < "$base/android/uml-map-limit.patch"
     touch .map-limit-patched
 fi
-if [[ ! -f .smp-mm-patched ]]; then
-    patch --batch --forward -F0 -d linux -p1 < "$base/android/uml-smp-mm.patch"
-    sha256sum < "$base/android/uml-smp-mm.patch" > .smp-mm-patched
-elif ! sha256sum < "$base/android/uml-smp-mm.patch" | cmp -s - .smp-mm-patched; then
-    echo "Cached SMP memory patch differs. Rebuild with a fresh build/native directory." >&2
-    exit 1
-fi
+for name in smp-mm lanes; do
+    if [[ ! -f .$name-patched ]]; then
+        patch --batch --forward -F0 -d linux -p1 < "$base/android/uml-$name.patch"
+        sha256sum < "$base/android/uml-$name.patch" > ".$name-patched"
+    elif ! sha256sum < "$base/android/uml-$name.patch" | cmp -s - ".$name-patched"; then
+        echo "Cached $name patch differs. Rebuild with a fresh build/native directory." >&2
+        exit 1
+    fi
+done
 python3 "$base/android/uml-bpf.py"
 install -C -m644 "$base/android/uml_display.c" linux/arch/um/drivers/uml_display.c
 install -C -m644 "$base/android/uml_reclaim.c" linux/arch/um/drivers/uml_reclaim.c
 install -C -m644 "$base/android/uml_desktop.c" linux/arch/um/drivers/uml_desktop.c
 install -C -m644 "$base/android/uml_sound.c" linux/arch/um/drivers/uml_sound.c
 install -C -m644 "$base/android/uml_mailbox.h" linux/arch/um/drivers/uml_mailbox.h
-if [[ ${1:-} == --check-patches ]]; then
-    patch --dry-run --batch --forward -F0 -d linux -p1 < "$base/android/uml-parallel-probe.patch"
-    exit 0
-fi
-if [[ ${1:-} == --parallel-probe ]]; then
-    experiment=$base/android/uml-parallel-probe.patch
-    patch --dry-run --batch --forward -F0 -d linux -p1 < "$experiment"
-    touch .parallel-active
-    patch --batch --forward -F0 -d linux -p1 < "$experiment"
-    trap 'patch --batch -R -F0 -d linux -p1 < "$experiment" && rm -f .parallel-active' EXIT
-fi
+if [[ ${1:-} == --check-patches ]]; then exit 0; fi
 export TREE="$work/linux" O="$work/out" ART="$work/artifacts"
 mkdir -p "$O" "$ART"
 install -m755 "$base/target-clang.sh" "$work/target-clang"
@@ -177,15 +165,6 @@ python3 "$work/check-syscalls.py" "$ART/linux-bionic"
 while IFS= read -r setting; do
     grep -Fxq "$setting" "$O/.config" || { echo "Missing: $setting" >&2; exit 1; }
 done < <(grep -hv '^# [^C]' "$base/binder.config" "$base/network.config" "$base/gpu.config")
-if [[ ${1:-} == --parallel-probe ]]; then
-    install -Dm755 "$ART/linux-bionic" "$base/build/parallel/libvmlinux.so"
-    install -Dm755 "$ART/stub_exe_bionic" "$base/build/parallel/libuml-stub.so"
-    exit 0
-fi
-if grep -aq 'uml_parallel_probe=' "$ART/linux-bionic"; then
-    echo "Refusing to package an experimental parallel kernel." >&2
-    exit 1
-fi
 install -Dm755 "$ART/linux-bionic" "$base/build/binder/libvmlinux.so"
 install -Dm755 "$ART/stub_exe_bionic" "$base/build/binder/libuml-stub.so"
 install -m644 "$O/.config" "$base/build/binder/kernel.config"

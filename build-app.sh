@@ -9,11 +9,6 @@ out=$PWD/build/app
 rm -rf "$out"/{classes,dex,apk,guest}
 mkdir -p "$out"/{classes,dex,guest,setup} "$out"/apk/{assets/guest,lib/arm64-v8a} "$out"/check/dev
 lib=$out/apk/lib/arm64-v8a
-if grep -aq 'uml_parallel_probe=' build/binder/libvmlinux.so; then
-    echo "The experimental parallel probe is not an app kernel." >&2
-    exit 1
-fi
-
 for option in USERFAULTFD BPF_JIT PAGE_REPORTING ZRAM ZRAM_BACKEND_LZ4; do
     grep -qx "CONFIG_${option}=y" build/binder/kernel.config || {
         echo "Rebuild the UML kernel with bash build-kernel.sh for Android 16 ($option)." >&2

@@ -49,16 +49,19 @@ Still open:
   processes` in logcat), seen while Android 16 booted. Turn on "Disable child
   process restrictions" before using a guest.
 - Commit `d642800` can't build the parallel kernel. Use `141388d` or later for it.
+  From 0.24 on, it is part of the normal kernel, as `uml_lanes=1`.
 
 ## Proposed milestones
 
 | Milestone | Focus | Primary outcome |
 |---|---|---|
-| 0.24 | External storage and disk management | Keep guest disks off internal storage |
-| 0.25 | Headless Linux and terminal | Offer a practical alternative to PRoot |
-| 0.26 | Performance and resource management | Improve sustained everyday performance |
-| 0.27 | Remote desktop and iPad | Use Android as a portable Linux workstation |
-| 0.28 | Hardware and seamless integration | Bring guest apps and devices closer to the Android desktop |
+| 0.24 | Kernel memory and stability fixes, Alpine input, clipboard and streaming | Released state of the work so far |
+| 0.25 | Programs that use several cores | A multicore setting, tested with the desktops and Android |
+| 0.26 | External storage and disk management | Keep guest disks off internal storage |
+| 0.27 | Headless Linux and terminal | Offer a practical alternative to PRoot |
+| 0.28 | Performance and resource management | Improve sustained everyday performance |
+| 0.29 | Remote desktop and iPad | Use Android as a portable Linux workstation |
+| 0.30 | Hardware and seamless integration | Bring guest apps and devices closer to the Android desktop |
 
 The three longer-term engineering priorities are external disks (#1),
 same-process multicore execution (#12) and Vulkan acceleration (#62).
@@ -105,25 +108,27 @@ balloon that adjusts usable capacity.
 | 24 | [ ] | P1 | Reproducible commit-to-commit benchmarks | 4/10 | Quantify gains and regressions between revisions |
 
 **Progress:** #11: `0b6fabc` defers consumer fence waits; producer waits remain.
-#12: `4761233` adds a baseline; the separate parallel test kernel runs one lane
-per guest CPU for a multithreaded process. The invalidation in `2f8e66f` did not
-work, and its test could not fail; both are replaced. The current version passed
-8 four-CPU stress runs with its threads on all four CPUs; the stress runs of
-earlier versions kept the six mapping threads on one CPU and prove less.
-`android/bench_threads.py` runs real programs on both kernels. In quick runs on
-a warm phone, with each kernel at its best number of threads, the parallel
-kernel was 0.7x to 2.8x as fast; `pigz` gained in every run, `zstd` lost in two
-of four. Entering guest code no longer makes extra host calls when nothing is
-pending. Parked: a lane drops pages that another lane maps for the first time,
-and everything after 64 ranges, although it may never have had them. Six threads
-that constantly change mappings took 5 to 34 s, against 9 to 10 s on the normal
-kernel. Count how often lanes drop everything before changing this. Also open:
-whether programs with one thread get slower, why a stub once died by itself (not
-seen again), persistent disks, desktop and Android apps, and an app setting.
-#17: `6abe431` reduces idle stream refreshes. #21: `3bb41b3` sizes Alpine zram
-at startup only. #22: `8a01688` and `83fc13b` show live RAM and trim counters.
-#24: `5ae3d16` adds quick development checks; use full runs for final
-comparisons.
+#12: `4761233` adds a baseline; the kernel option `uml_lanes=1` runs one lane
+per guest CPU for a multithreaded process. It is off by default and has no app
+setting yet. Android 16 boots with it and passes its service checks. The boot
+times say nothing about speed: 110 and 168 s with it, 66 and 178 s without, on a
+phone that got hot and ran out of battery. Compare again on a cool, charged
+phone. The invalidation in `2f8e66f` did not work, and its test could not fail;
+both are replaced. The current version passed 8 four-CPU stress runs with its
+threads on all four CPUs; the stress runs of earlier versions kept the six
+mapping threads on one CPU and prove less. `android/bench_threads.py` runs real
+programs on both kernels. In quick runs on a warm phone, with each kernel at its
+best number of threads, the parallel kernel was 0.7x to 2.8x as fast; `pigz`
+gained in every run, `zstd` lost in two of four. Entering guest code no longer
+makes extra host calls when nothing is pending. Every lane has its own copy of
+the mappings and drops pages that another lane maps for the first time, and
+everything after 64 ranges. Next: lanes that are threads of one host process and
+share its mappings, for 0.25. Also open: whether programs with one thread get
+slower, why a stub once died by itself (not seen again), persistent disks,
+desktop and Android apps, and an app setting. #17: `6abe431` reduces idle stream
+refreshes. #21: `3bb41b3` sizes Alpine zram at startup only. #22: `8a01688` and
+`83fc13b` show live RAM and trim counters. #24: `5ae3d16` adds quick development
+checks; use full runs for final comparisons.
 
 ## Desktop usability and integration
 

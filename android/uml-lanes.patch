@@ -15,7 +15,7 @@
  static DEFINE_PER_CPU(struct mm_context *, running_context);
  
  /*
-+ * Experiment: several execution lanes per address space (uml_parallel_probe=1).
++ * Experiment: several execution lanes per address space (uml_lanes=1).
 + *
 + * A lane is a stub process. Threads of one guest process can only run at the same
 + * time in different stubs, so a multithreaded process gets one for each guest CPU,
@@ -51,26 +51,26 @@
 +	struct uml_lane *lane[NR_CPUS];
 +};
 +
-+static bool parallel_probe;
++static bool lanes_enabled;
 +static DEFINE_HASHTABLE(lane_sets, 8);
 +
 +static int init_stub(struct mm_context *mmu);
 +static void destroy_stub(struct mm_context *mmu);
 +
-+static int __init parallel_setup(char *arg, int *add)
++static int __init lanes_setup(char *arg, int *add)
 +{
 +	*add = 0;
-+	return kstrtobool(arg, &parallel_probe);
++	return kstrtobool(arg, &lanes_enabled);
 +}
-+__uml_setup("uml_parallel_probe=", parallel_setup,
-+"uml_parallel_probe=1\n    Experiment: run threads of one process at the same time.\n\n");
++__uml_setup("uml_lanes=", lanes_setup,
++"uml_lanes=1\n    Run threads of one process at the same time. Experimental.\n\n");
 +
 +/* The caller keeps the mm alive, and with it the set. RCU covers the others. */
 +static struct lane_set *find_lanes(struct mm_id *id)
 +{
 +	struct lane_set *set;
 +
-+	if (!parallel_probe || !using_seccomp)
++	if (!lanes_enabled || !using_seccomp)
 +		return NULL;
 +	guard(rcu)();
 +	hash_for_each_possible_rcu(lane_sets, set, node, (unsigned long)id)
@@ -95,7 +95,7 @@
 +{
 +	struct lane_set *set;
 +
-+	if (!parallel_probe || !using_seccomp)
++	if (!lanes_enabled || !using_seccomp)
 +		return 0;
 +	set = kzalloc(sizeof(*set), GFP_KERNEL);
 +	if (!set)
@@ -106,7 +106,7 @@
 +	set->lane[0] = &set->first;
 +	scoped_guard(spinlock_irqsave, &mm_list_lock)
 +		hash_add_rcu(lane_sets, &set->node, (unsigned long)id);
-+	pr_info_once("parallel probe: execution lanes ready\n");
++	pr_info_once("lanes: threads of a program can run at the same time\n");
 +	return 0;
 +}
 +
@@ -305,7 +305,7 @@
 +	struct mm_context *ctx = this_cpu_read(running_context);
 +	struct stub_data *data;
 +
-+	if (!ctx || !uml_stub_has_control(&ctx->id))
++	if (!lanes_enabled || !ctx || !uml_stub_has_control(&ctx->id))
 +		return;
 +	/* The handover may be interrupted here, before it woke the stub. */
 +	data = (void *)ctx->id.stack;

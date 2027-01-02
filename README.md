@@ -1,9 +1,18 @@
 # UML Android
 
-Build and boot a separate ARM64 Linux kernel inside Termux on an unrooted
-Android phone. Boot ReDroid 12 or experimental ReDroid 16 in a native SurfaceView
-or a local browser, run a headless boot test, or use a small static `/init` probe.
-None replaces the phone's kernel.
+Run a second Android, or a Linux desktop, in an app on your phone. No root, no
+unlocked bootloader and no changes to the phone.
+
+The app starts its own Linux 7.2 kernel (User-Mode Linux) as an ordinary program.
+On it runs **Android 12**, **Android 16** (experimental) or **Alpine Linux** with the
+Phosh desktop (experimental), with sound, internet access and drawing on the phone's
+GPU. [Install a release](#install-a-release), or build everything on the phone in
+Termux.
+
+![Android 16's home screen and apps, and Firefox on Alpine Linux](docs/guests.png)
+
+**This is experimental.** It was developed on a Galaxy S24 FE. Keep nothing in a guest
+that you can't lose.
 
 See the [development roadmap](ROADMAP.md) for priorities, difficulty estimates and completion status.
 
@@ -537,22 +546,18 @@ path containing another matching kernel and stub to test those instead.
   repeated replacement of a shared virtual address. It then revokes, discards,
   forks and remaps memory while sibling threads use it. Timing is a quick sample,
   not a guaranteed speedup.
-- `bash build-kernel.sh --parallel-probe` then `bash probe.sh --threads --parallel`:
-  builds a separate test kernel in `build/parallel` and checks 8,192 atomic
-  handoffs between two guest threads, including after fork and exec. Each
-  multithreaded process gets one lane per guest CPU, created on first use; a
-  process with one thread uses a single lane. Each lane has its own host process,
-  register state and signal stack, and maps the same guest physical pages. If a
-  lane can't be created, threads share the first one, which can fail the
-  handoff test.
-  **Do not use this kernel with apps or persistent disks.** It has
-  only run the probes so far. The normal kernel and APK don't include the
-  experiment. A failed build with `.parallel-active` left in
-  `build/native` requires checking and reversing the experimental patch in
-  the cached tree before clearing the marker.
+- `bash probe.sh --threads --parallel`: the same with `uml_lanes=1`, a kernel option
+  that lets threads of one program run at the same time. It is off by default, and
+  the app doesn't offer it yet. Each multithreaded process gets one lane per guest
+  CPU, created on first use. A lane has its own host process, register state and
+  signal stack, and maps the same guest physical pages. The check includes 8,192
+  atomic handoffs between two threads, also after fork and exec. If a lane can't be
+  created, threads share the first one, which can fail it. `UML_LANES=1` turns the
+  option on for the other probes and for `boot-android.sh`. Busy threads gain. What it
+  does to Android's speed is not known yet.
 - `python3 -B android/bench_threads.py [CPUS] [--swap]`: times `pigz`, `xz`, `7z`
-  and `zstd` in a RAM-only Alpine guest on the normal and the parallel kernel and
-  checks their output. `--swap` runs the parallel kernel first. Downloads about
+  and `zstd` in a RAM-only Alpine guest with and without lanes and checks their
+  output. `--swap` runs with lanes first. Downloads about
   7 MB once. One run is a quick sample.
 - `UML_SECCOMP=off bash probe.sh --threads`: the same checks in ptrace mode, which
   has a single guest CPU, so throughput is not compared.

@@ -88,6 +88,18 @@ jobs:
               grep -qiE "probe: ($test|userfaultfd) PASS" boot.log
             done
           done
+      - name: Check threads of one program, with and without lanes
+        env:
+          UML_RAM_MEMFD: 1
+        run: |
+          for lanes in 0 1; do
+            args=(--threads)
+            if [ $lanes = 1 ]; then args+=(--parallel); fi
+            timeout -k 5 120 lib/arm64-v8a/libvmlinux.so mem=128M ncpus=2 "uml_lanes=$lanes" seccomp=on uml_dir="$PWD/run" \
+              stub_exe="$PWD/lib/arm64-v8a/libuml-stub.so" initrd=assets/check.cpio rdinit=/init \
+              con=null con0=null,fd:1 ssl=null panic=1 -- "${args[@]}" 2>&1 | tee boot.log
+            grep -q 'probe: threads PASS' boot.log
+          done
       # The inner kernel hangs with this machine's 48-bit addresses. Phones use 39.
       - name: Run the kernel inside itself (experiment)
         continue-on-error: true
@@ -154,7 +166,9 @@ jobs:
           (cd release && sha256sum -- * > SHA256SUMS)
           kernel=$(sed -n 's/^kernel=//p' build-kernel.sh)
           transport=$(sed -n 's/^transport=//p' build-kernel.sh)
-          cat > notes.md <<EOF
+          awk -v v="$version" '/^## /{p = $2 == v; next} p' CHANGES.md > notes.md
+          grep -q . notes.md # a release without notes is a mistake
+          cat >> notes.md <<EOF
           **\`uml-android-$version.apk\`** is the app, for ARM64 phones with Android 10 or newer and 4 KiB memory pages. Install it over the previous version to keep your guests: uninstalling erases them. It downloads ReDroid from Docker Hub during setup.
 
           **\`uml-kernel-$version.tar.gz\`** is only the kernel and its helper, for use from Termux.

@@ -1,4 +1,4 @@
-"""Time multithreaded Alpine programs on the normal and the parallel test kernel.
+"""Time multithreaded Alpine programs with and without lanes (uml_lanes=1).
 
 Runs them in a RAM-only guest, on the same input every time, and checks what they wrote.
 Alpine only keeps the latest packages, so compare results only if the versions match.
@@ -114,19 +114,19 @@ def build(image, cpus):
     print(f"input: {len(data)} bytes, SHA-256 {hashlib.sha256(data).hexdigest()[:16]}")
 
 
-def boot(kernel, image, cpus, *extra):
-    folder = BUILD / kernel
+def boot(lanes, image, cpus):
+    folder = BUILD / "binder"
     command = [folder / "libvmlinux.so", "mem=512M", f"uml_dir={BUILD / 'run'}", "seccomp=auto", "seccomp_spin=100",
-               f"ncpus={cpus}", f"stub_exe={folder / 'libuml-stub.so'}", f"initrd={image}", *extra, "rdinit=/init",
+               f"ncpus={cpus}", f"stub_exe={folder / 'libuml-stub.so'}", f"initrd={image}", f"uml_lanes={lanes:d}", "rdinit=/init",
                "con=null", "con0=null,fd:1", "ssl=null", "panic=1"]
     result = subprocess.run(command, env=os.environ | {"UML_RAM_MEMFD": "1"}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
     log = result.stdout.decode(errors="replace").replace("\r", "")
     times = {(n, int(t)): int(ms) for n, t, ms in re.findall(r"^bench: (\S+) (\d+) (\d+) ok$", log, re.M)}
-    if extra and "parallel probe: execution lanes ready" not in log:
-        raise SystemExit(f"{kernel}: the lanes are not active")
+    if lanes != ("lanes: threads of a program can run" in log):
+        raise SystemExit("uml_lanes had no effect")
     if result.returncode or "bench: done" not in log or len(times) != 4 * len(counts(cpus)):
-        raise SystemExit(log[-3000:] + f"\n{kernel}: a program failed or wrote wrong data")
+        raise SystemExit(log[-3000:] + f"\nlanes={lanes:d}: a program failed or wrote wrong data")
     return times
 
 
@@ -142,12 +142,12 @@ if not image.exists():
     build(partial, cpus)
     partial.replace(image)
 # Whatever runs second may find a warmer phone. Swap the order if the results are close.
-order = ["binder", "parallel"]
+order = [False, True]
 if "--swap" in sys.argv:
     order.reverse()
-results = {k: boot(k, image, cpus, *(["uml_parallel_probe=1"] if k == "parallel" else [])) for k in order}
-print(f"Seconds by number of threads, {order[0]} first")
-print(" " * 8 + "".join(f"{label + ' x' + str(n):>12}" for label in ("normal", "parallel") for n in counts(cpus)) + "   best/best")
+results = {lanes: boot(lanes, image, cpus) for lanes in order}
+print(f"Seconds by number of threads, {"lanes" if order[0] else "normal"} first")
+print(" " * 8 + "".join(f"{label + ' x' + str(n):>12}" for label in ("normal", "lanes") for n in counts(cpus)) + "   best/best")
 for name in ("pigz", "xz", "7z", "zstd"):
-    rows = [[results[k][name, n] / 1000 for n in counts(cpus)] for k in ("binder", "parallel")]
+    rows = [[results[k][name, n] / 1000 for n in counts(cpus)] for k in (False, True)]
     print(f"{name:8}" + "".join(f"{t:12.2f}" for row in rows for t in row) + f"{min(rows[0]) / min(rows[1]):11.1f}x")
